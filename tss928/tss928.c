@@ -226,7 +226,14 @@ bool sig_thread_created = false;
 bool sensor_cond_init = false;
 bool data_sleep_cond_init = false;
 
+bool throw_errors = false;
 int8_t temperature = 0;
+
+static uint8_t total_rej = 0;
+static uint8_t min_e_b = 0;
+static uint8_t max_e_b = 0;
+static uint8_t max_b = 0;
+
 /*
  * Name:         cleanup_and_exit
  * Purpose:      helper function to cleanup sensors, and arrays.
@@ -284,6 +291,17 @@ void cleanup_and_exit(int exit_code) {
     exit(exit_code);
 }
 
+// ---------------- Custom functions ----------------
+uint8_t next_bit_mask(void) {
+    static uint8_t mask = 0x00u;
+
+    if (mask == 0x00u) {
+        mask = 0x01u;
+    } else {
+        mask = (uint8_t)(mask << 1);
+    }
+    return mask;
+}
 
 
 // ---------------- Command handling ----------------
@@ -389,14 +407,14 @@ void process_and_send(void) {
 									local_sensor.strikes.overhead_total,						// OVHD
 									local_sensor.strikes.cloud_total,						// CLOUD
 									temp_total,												// TOTALS
-									'P',													// char P | F Pass or Fail
-									0,														// Status Code 00-FF
+									(throw_errors) ? 'F' : 'P',													// char P | F Pass or Fail
+									(throw_errors) ? next_bit_mask() : 0,					// Status Code 00-FF Put a 0 back in here when done testing.
 									temperature,											// Temperature.
 									local_sensor.strikes.total_strikes_since_reset,			// Total Strikes since Self Test
-									0,													 	// Total rejected strokes
-									0,														// Total rejected by minimum EB ratio since last selftest
-									0,														// Total rejected by maximum EB ratio since last selftest
-									0,														// Total rejected by minimum B amplitude since last selftest
+									(throw_errors) ? total_rej++ : 0,					 	// Total rejected strokes
+									(throw_errors) ? min_e_b++ : 0,							// Total rejected by minimum EB ratio since last selftest
+									(throw_errors) ? max_e_b++ : 0,							// Total rejected by maximum EB ratio since last selftest
+									(throw_errors) ? max_b++ : 0,							// Total rejected by minimum B amplitude since last selftest
 									0.0);													// Average E/B Ration since last selftest
 
     // pthread_mutex_unlock(&sensor_mutex); // Unlock after IO on sensor_one.
@@ -470,6 +488,11 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
 		case CMD_SEND:
 			process_and_send();
             fflush(NULL);  // Flush all output streams
+			// TODO: Remove this, once CS fixes bug.
+            pthread_mutex_lock(&sensor_mutex);
+			reset_sensor(sensor_one); // Wipes the strike bins after a poll. Kludge fix due to a bug in CS AeroX. 
+			pthread_mutex_unlock(&sensor_mutex);
+            // TODO: Remove up to here.
 			break;
 		case CMD_STATUS:
 			// TODO: NOT Implemented fully, STATUS message sends flashes and strokes.
@@ -878,6 +901,9 @@ int main(int argc, char *argv[]) {
 
     SerialMode mode = (argc >=5) ? get_mode(argv[4]) : SERIAL_RS485; // returns RS485 by default.
 
+    // Specifically to test error output, add any 6th flag.
+    throw_errors = (argc >=6) ? true : false;
+   
     serial_fd = open_serial_port(device, baud, mode);
 
     if (serial_fd < 0) {
