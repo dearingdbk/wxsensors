@@ -1,0 +1,14 @@
+[Unit]
+Description=Serial to TCP Listener (Port 3030 <-> /dev/ttyV0)
+After=network-online.target socat-pty.service
+Wants=network-online.target
+Requires=socat-pty.service
+
+[Service]
+ExecStartPre=/bin/sleep 1
+ExecStart=/usr/bin/socat -d -d TCP-LISTEN:3030,reuseaddr,keepalive FILE:/dev/ttyV0,raw,echo=0
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

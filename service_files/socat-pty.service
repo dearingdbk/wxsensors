@@ -1,0 +1,11 @@
+[Unit]
+Description=Virtual Serial Port Pair (/dev/ttyV0 <-> /dev/ttyV1)
+Before=socat-tcp.service
+
+[Service]
+ExecStart=/usr/bin/socat -d -d PTY,raw,echo=0,mode=666,link=/dev/ttyV0 PTY,raw,echo=0,mode=666,link=/dev/ttyV1
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target
