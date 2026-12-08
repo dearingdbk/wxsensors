@@ -409,7 +409,7 @@ void process_and_send(ParsedMessage *msg) {
     av30_sensor local_sensor = *sensor_one;
     pthread_mutex_unlock(&sensor_mutex); // <--- UNLOCK HERE
 	int length = snprintf(msg_buffer, sizeof(msg_buffer),
-			"%u %u %u %u %u %c %d %.2f %u %u %u %u %u %u %u %u %u %u %u %u %u %.2f %.2f %u %s %.1f %d %s %.1f %d %d %u",
+			"%u %u %u %u %u %c %d %.2f %u %u %u %u %u %u %u %u %u %u %u %u %u %u %.2f %.2f %u %s %.1f %d %s %.1f %d %d %u",
     		(uint8_t)local_sensor.message_format,			// 1.  uint8_t - Message ID
     		local_sensor.sensor_id,   			   			// 2.  uint8_t - Sensor ID
     		(uint8_t)msg->sys_status,       				// 3.  uint8_t - System Status
@@ -431,6 +431,7 @@ void process_and_send(ParsedMessage *msg) {
     		msg->sys_alarms.flash_read_error,				// 19. uint8_t - Flash Read Error
     		msg->sys_alarms.flash_write_error,				// 20. uint8_t - Flash Write Error
     		msg->sys_alarms.particle_limit,					// 21. uint8_t - Particle Limit
+            (uint8_t)128                                    // 22. uint8_t - Unknown field
     		msg->pres_wx.particle_count,   					// 22. float - Particle Count
     		msg->pres_wx.intensity,         				// 23. float - Intensity
     		msg->pres_wx.synop_code,        				// 24. uint8_t - SYNOP Code
