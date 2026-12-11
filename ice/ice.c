@@ -212,7 +212,7 @@ static void send_framed(const char *payload) {
     if (msg == NULL) return;
     uint8_t crc = checksum_m256((const uint8_t *)msg, strlen(msg));
     safe_serial_write(serial_fd, "%s%02X\x03\r\n", msg, crc);
-    DEBUG_PRINT("TX: %s%02X\r\n", payload, crc);
+    //DEBUG_PRINT("TX: %s%02X\r\n", payload, crc);
     free(msg);
 }
 
@@ -281,9 +281,9 @@ void parse_message(char *msg, ParsedMessage *p_message) {
     sh_state.ilr         = p_message->ilr;
     pthread_rwlock_unlock(&sh_state.rwlock);
 
-    DEBUG_PRINT("ROW: RH=%.1f T=%.1fC phase=%d rate=%.2fmm/h wb=%.2fC icing=%d ilr=%.2f\n",
-                p_message->rel_humidity, p_message->temperature, (int)p_message->msg_phase,
-                p_message->precip_rate, p_message->wb_temp, p_message->is_icing, p_message->ilr);
+    //DEBUG_PRINT("ROW: RH=%.1f T=%.1fC phase=%d rate=%.2fmm/h wb=%.2fC icing=%d ilr=%.2f\n",
+    //            p_message->rel_humidity, p_message->temperature, (int)p_message->msg_phase,
+    //            p_message->precip_rate, p_message->wb_temp, p_message->is_icing, p_message->ilr);
 }
 
 /*
@@ -303,7 +303,7 @@ static void send_z1_response(void) {
     if (freq_hz > 99999.0) freq_hz = 99999.0;
 
     char payload[32];
-    snprintf(payload, sizeof(payload), "Z%c%05.0f", deicing ? 'D' : 'P', freq_hz);
+    snprintf(payload, sizeof(payload), "Z%c %05.0f", deicing ? 'D' : 'P', freq_hz);
     send_framed(payload);
 }
 
