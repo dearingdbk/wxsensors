@@ -463,7 +463,7 @@ void* sender_thread(void* arg) {
             pthread_cond_wait(&sensor_cond, &sensor_mutex);
         }
 
-        if (!atomic_load(&terminate)) {
+        if (atomic_load(&terminate)) {
             pthread_mutex_unlock(&sensor_mutex);
             break;
         }
