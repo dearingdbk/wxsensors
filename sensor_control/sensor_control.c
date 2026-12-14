@@ -64,15 +64,15 @@ typedef struct {
 // Global sensor definitions *** Make all changes and additions here, the code will handle the rest.
 // {<NAME_OF_EXECUTABLE>, <GUI_SENSOR_LABEL>, <FLAGS_PROVIDED_TO_SENSOR>}
 static SensorDef sensor_defs[] = {
-    {"wind",        "Gill WindObserver 75",     "./data_files/wind/wind_data_P.txt /dev/ttyUSB0 9600 RS485"},
-    {"rh_temp",     "Rotronic HC2A-S3",         "./data_files/rh_temp/rh_temp_data.txt /dev/ttyUSB1 9600 RS485"},
-    {"pres_weather","Campbell AtmosVue30",      "./data_files/pres_weather/pres_weather.txt /dev/ttyUSB2 38400 RS232"},
-    {"dsp8100",  	"Barometric Sensor",        "./data_files/barometric/barometric_data.txt /dev/ttyUSB3 9600 RS485"},
-    {"ceilometer",  "Ceilometer",               "./data_files/ceilometer/skyvue8_test_data.txt /dev/ttyUSB4 115200 RS232"},
-    {"tss928",      "Vaisala TSS-928",          "./data_files/flash/tss928_flash_data.txt /dev/ttyUSB5 9600 RS422"},
-    {"ice",         "Goodrich 0872F1",          "./data_files/ice/ice_data.txt /dev/ttyUSB6 2400 RS232"},
-    {"rain",        "Campbell CS700H",          "./data_files/rain/rain_data.txt /dev/gpiochip4 17"},
-    {"fan_sim",	    "Aspirated Shield",		    "/dev/gpiochip4 27 3000"},
+    {"wind",        "Gill WindObserver 75",     "./data_files/wind/wind_gust.txt /dev/ttyV7 9600 RS485"},
+    {"rh_temp",     "Rotronic HC2A-S3",         "./data_files/rh_temp/rh_temp_data2.txt /dev/ttyUSB1 19200 RS485"},
+    {"pres_weather","Campbell AtmosVue30",      "./data_files/pres_weather/atmosvue30_heavy_rain_dataset.txt /dev/ttyV3 38400 RS232"},
+    {"ptb330",  	"Vaisala PTB-330",          "./data_files/barometric/ptb330_data_24h.txt /dev/ttyV5 9600 RS422"},
+    {"ceilometer",  "Campbell SkyVue8",         "./data_files/ceilometer/skyvue8_test_data.txt /dev/ttyV9 115200 RS232"},
+    {"tss928",      "Vaisala TSS-928",          "./data_files/flash/tss928_flash_data_multistrike.txt /dev/ttyV1 9600 RS422"},
+    {"ice",         "Goodrich 0872F1",          "./data_files/ice/ice_data.txt /dev/ttyV11 2400 RS232"},
+    {"rain",        "Campbell CS700H",          "./data_files/rain/rain_data.txt /dev/gpiochip15 17"},
+    {"fan_sim",	    "Aspirated Shield",		    "/dev/gpiochip15 27 7000"},
     {NULL, NULL, NULL}
 };
 
