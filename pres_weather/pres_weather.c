@@ -431,7 +431,7 @@ void process_and_send(ParsedMessage *msg) {
     		msg->sys_alarms.flash_read_error,				// 19. uint8_t - Flash Read Error
     		msg->sys_alarms.flash_write_error,				// 20. uint8_t - Flash Write Error
     		msg->sys_alarms.particle_limit,					// 21. uint8_t - Particle Limit
-            (uint8_t)128                                    // 22. uint8_t - Unknown field
+            (uint8_t)128,                                   // 22. uint8_t - Unknown field
     		msg->pres_wx.particle_count,   					// 22. float - Particle Count
     		msg->pres_wx.intensity,         				// 23. float - Intensity
     		msg->pres_wx.synop_code,        				// 24. uint8_t - SYNOP Code

@@ -232,11 +232,13 @@ void parse_message(char *msg, ParsedMessage *p_message) {
 	if ((token = NEXT_T)) p_message->trend = atof(token); // Set Pressure Trend.
 	if ((token = NEXT_T)) p_message->tendency = atof(token); // Set Pressure Tendency.
 	#undef NEXT_T
+    pthread_mutex_lock(&sensor_mutex);
 	p_message->altitude = sensor_one->hcp_altitude; // Update the sensor hcp_altitude.
 	strncpy(p_message->serial_num, sensor_one->serial_number, MAX_SN_LEN - 1); // Copy the serial numbers over.
 	p_message->serial_num[MAX_SN_LEN - 1] = '\0';
 	p_message->address = sensor_one->address;
 	p_message->units = sensor_one->units;
+    pthread_mutex_unlock(&sensor_mutex);
 }
 
 /*
@@ -354,19 +356,27 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
             					char p = toupper(c);
             					// Vaisala Parity: N=None, E=Even, O=Odd
             					if (p == 'N' || p == 'E' || p == 'O') {
-                					sensor_one->parity = (unsigned char)p;
+                					pthread_mutex_lock(&sensor_mutex);
+                                    sensor_one->parity = (unsigned char)p;
+                                    pthread_mutex_unlock(&sensor_mutex);
             					}
         					} else if (c == '7' || c == '8') {
-            						sensor_one->data_f = c - '0';
+            					pthread_mutex_lock(&sensor_mutex);	
+                                sensor_one->data_f = c - '0';
+                                pthread_mutex_lock(&sensor_mutex);
         					} else if (c == '1' || c == '2') {
-            						sensor_one->stop_b = c - '0';
+            					pthread_mutex_lock(&sensor_mutex);
+                                sensor_one->stop_b = c - '0';
+                                pthread_mutex_lock(&sensor_mutex);
         					} else safe_console_error("Incorrect serial communications change request.\r\n");
     					} else if (len >= 3 && isdigit((unsigned char)token[0])) {
         					// Handle Baud rate
         					uint32_t b = (uint32_t)atoi(token);
         					for (int t = 0; t < 12; t++) {
             					if (b == baud_table[t].baud_num) {
-                				sensor_one->baud = t;
+                				    pthread_mutex_lock(&sensor_mutex);
+                                    sensor_one->baud = t;
+                                    pthread_mutex_lock(&sensor_mutex);
                 				break; // Exit loop once match is found
             					}
         					}
@@ -397,6 +407,11 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
 			char current_time[20];
 			time_t now = time(NULL);
 			strftime(current_time, sizeof(current_time), "%H:%M:%S", localtime(&now));
+            ptb330_sensor local_sensor;
+            pthread_mutex_lock(&sensor_mutex);
+            local_sensor = *sensor_one;
+            pthread_mutex_unlock(&sensor_mutex);   
+
 			safe_serial_write(serial_fd, "\nPTB330 / %s\nSerial number\t: %s\n"
 									"Batch number\t: %s\n"
 									"Output format\t: %s\n"
@@ -413,22 +428,22 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
 									"Module 2\t: BARO-1\n"
 									"Module 3\t: BARO-1\n"
 									"Module 4\t: EMPTY\r\n",
-								sensor_one->software_version,
-								sensor_one->serial_number,
-								sensor_one->batch_num,
-								sensor_one->format_string,
-								sensor_one->date_string,
+								local_sensor.software_version,
+								local_sensor.serial_number,
+								local_sensor.batch_num,
+								local_sensor.format_string,
+								local_sensor.date_string,
 								"VAISALA",
-								sensor_one->date_string,
+								local_sensor.date_string,
 								current_time,
-								baud_table[sensor_one->baud].baud_num,
-								sensor_one->parity,
-								(int)sensor_one->data_f,
-								(int)sensor_one->stop_b,
-								(sensor_one->intv_data.interval / sensor_one->intv_data.multiplier),
-								sensor_one->intv_data.interval_units,
-								sensor_one->address,
-								sensor_one->echo_enabled ? 1 : 0);
+								baud_table[local_sensor.baud].baud_num,
+								local_sensor.parity,
+								(int)local_sensor.data_f,
+								(int)local_sensor.stop_b,
+								(local_sensor.intv_data.interval / local_sensor.intv_data.multiplier),
+								local_sensor.intv_data.interval_units,
+								local_sensor.address,
+								local_sensor.echo_enabled ? 1 : 0);
 			break;
 		case CMD_ECHO:
 			if (p_cmd->raw_params[0] != '\0') {
@@ -438,18 +453,26 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
 					char *ptr = token; // Temp pointer so we can walk through the string with toupper().
 					for (; *ptr; ++ptr) *ptr = toupper((unsigned char)*ptr); // Uppercase all the strings!
 					if (strncmp(token, "OFF", 3) == 0) {
-						sensor_one->echo_enabled = false;
+                        pthread_mutex_lock(&sensor_mutex);
+                        sensor_one->echo_enabled = false;
+                        pthread_mutex_unlock(&sensor_mutex);
 					} else if (strncmp(token, "ON", 2) == 0) {
-						sensor_one->echo_enabled = true;
+						pthread_mutex_lock(&sensor_mutex);
+                        sensor_one->echo_enabled = true;
+                        pthread_mutex_unlock(&sensor_mutex);
 					}
 				}
 			}
+            pthread_mutex_lock(&sensor_mutex);
 			safe_serial_write(serial_fd, "Echo\t: %s\r\n", sensor_one->echo_enabled ? "ON" : "OFF");
+            pthread_mutex_unlock(&sensor_mutex);
 			break;
 		case CMD_RESET:
 			break;
 		case CMD_VERS:
+            pthread_mutex_lock(&sensor_mutex);
 			safe_serial_write(serial_fd, "PTB330 / %s\r\n", sensor_one->software_version );
+            pthread_mutex_unlock(&sensor_mutex);
 			break;
 		case CMD_MODS:
 			break;
@@ -457,8 +480,10 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
 			DEBUG_PRINT("CON Command Received with these params: %s\n", p_cmd->raw_params);
 			break;
 		case CMD_R:
-			sensor_one->mode = SMODE_RUN;
+			pthread_mutex_lock(&sensor_mutex);
+            sensor_one->mode = SMODE_RUN;
 			pthread_cond_signal(&sensor_cond); // Wake our sender thread, to check if our mode has changed.
+            pthread_mutex_unlock(&sensor_mutex);
 			break;
 		case CMD_INTV: {
     		int val = 0;
@@ -480,43 +505,57 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
             		switch (unit) {
                 		case 's':
 							multiplier = 1;
-							sensor_one->intv_data.interval_units[0] = 's';
+							pthread_mutex_lock(&sensor_mutex);
+                            sensor_one->intv_data.interval_units[0] = 's';
 							sensor_one->intv_data.interval_units[1] = '\0'; // manually terminate
-							break;
+							pthread_mutex_unlock(&sensor_mutex);
+                            break;
                 		case 'm':
 							multiplier = SECONDS_IN_MIN;
+                            pthread_mutex_lock(&sensor_mutex);
 							sensor_one->intv_data.interval_units[0] = 'm';
 							sensor_one->intv_data.interval_units[1] = 'i';
 							sensor_one->intv_data.interval_units[2] = 'n';
 							sensor_one->intv_data.interval_units[3] = '\0'; // manually terminate
-							break;
+							pthread_mutex_unlock(&sensor_mutex);
+                            break;
                 		case 'h':
 							multiplier = SECONDS_IN_HOUR;
-							sensor_one->intv_data.interval_units[0] = 'h';
+							pthread_mutex_lock(&sensor_mutex);
+                            sensor_one->intv_data.interval_units[0] = 'h';
 							sensor_one->intv_data.interval_units[1] = '\0'; // manually terminate
-							break;
+							pthread_mutex_unlock(&sensor_mutex);
+                            break;
                 		case 'd':
 							multiplier = SECONDS_IN_DAY;
+                            pthread_mutex_lock(&sensor_mutex);
 							sensor_one->intv_data.interval_units[0] = 'd';
 							sensor_one->intv_data.interval_units[1] = '\0'; // manually terminate
-							break;
+							pthread_mutex_unlock(&sensor_mutex);
+                            break;
                 		default:
 							multiplier = 1;
+                            pthread_mutex_lock(&sensor_mutex);
 							sensor_one->intv_data.interval_units[0] = 's';
 							sensor_one->intv_data.interval_units[1] = '\0'; // manually terminate
-							break; // Default to seconds
+							pthread_mutex_unlock(&sensor_mutex);
+                            break; // Default to seconds
             		}
         		} else {
             		// If only 'xxx' was provided without 'yyy', Vaisala defaults to seconds
             		multiplier = 1;
+                    pthread_mutex_lock(&sensor_mutex);
 					sensor_one->intv_data.interval_units[0] = 's';
 					sensor_one->intv_data.interval_units[1] = '\0'; // manually terminate
-        		}
+        		    pthread_mutex_unlock(&sensor_mutex);
+                }
 
         		// Update the sensor state
+                pthread_mutex_lock(&sensor_mutex);
         		sensor_one->intv_data.interval = (long)val * multiplier;
 				sensor_one->intv_data.multiplier = multiplier;
 				safe_serial_write(serial_fd, "Output interval %d %s\r\n", sensor_one->intv_data.interval, sensor_one->intv_data.interval_units);
+                pthread_mutex_unlock(&sensor_mutex);
     		}
 			pthread_cond_signal(&sensor_cond); // Wake our sender thread, to check if our mode has changed.
     		break;
@@ -538,29 +577,43 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
 			char *token = strtok_r(p_cmd->raw_params, " ", &saveptr);
 			if (token != NULL) {
 				if (strncmp(token, "STOP", 4) == 0) {
+                    pthread_mutex_lock(&sensor_mutex);
 					sensor_one->mode = SMODE_STOP;
+                    pthread_mutex_unlock(&sensor_mutex);
 				} else if (strncmp(token, "POLL", 4) == 0) {
-					sensor_one->mode = SMODE_POLL;
+					pthread_mutex_lock(&sensor_mutex);
+                    sensor_one->mode = SMODE_POLL;
+                    pthread_mutex_unlock(&sensor_mutex);
 				} else if (strncmp(token, "RUN", 3) == 0) {
-					sensor_one->mode = SMODE_RUN;
+					pthread_mutex_lock(&sensor_mutex);
+                    sensor_one->mode = SMODE_RUN;
+                    pthread_mutex_unlock(&sensor_mutex);
 				} else if (strncmp(token, "SEND", 4) == 0) {
-					sensor_one->mode = SMODE_SEND;
+					pthread_mutex_lock(&sensor_mutex);
+                    sensor_one->mode = SMODE_SEND;
+                    pthread_mutex_unlock(&sensor_mutex);
 				} else {
 				}
 			}
 			pthread_cond_signal(&sensor_cond); // Wake our sender thread, to check if our mode has changed.
 			break;
 		case CMD_SDELAY:
+            break;
 		case CMD_ADDR:
 			if (p_cmd->raw_params[0] != '\0') {
 				uint8_t new_address = (uint8_t)atoi(p_cmd->raw_params);
+                pthread_mutex_lock(&sensor_mutex);
 				sensor_one->address = new_address;
 				safe_serial_write(serial_fd, "Address : 2 ?  %hhu\r\n",sensor_one->address);
+                pthread_mutex_unlock(&sensor_mutex);
 			} else {
+                pthread_mutex_lock(&sensor_mutex);
 				safe_serial_write(serial_fd, "Address : 2 ?  %hhu\r\n",sensor_one->address);
+                pthread_mutex_unlock(&sensor_mutex);
 			}
 			break;
 		case CMD_OPEN:
+            pthread_mutex_lock(&sensor_mutex);
 			if (p_cmd->raw_params[0] != '\0') {
 				uint8_t req_address = (uint8_t)atoi(p_cmd->raw_params);
 				if (sensor_one->mode == SMODE_POLL && sensor_one->address == req_address) {
@@ -571,13 +624,16 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
 			} else {
 				safe_console_error("%s: %s\n", program_name, "Open command received without an address");
 			}
+            pthread_mutex_unlock(&sensor_mutex);
 			break;
 		case CMD_CLOSE:
+            pthread_mutex_lock(&sensor_mutex);
 			if (sensor_one->mode == SMODE_STOP) {
 				sensor_one->mode = SMODE_POLL;
 				safe_serial_write(serial_fd, "line closed\r\n");
 				pthread_cond_signal(&sensor_cond); // Wake our sender thread, to check if our mode has changed.
 			}
+            pthread_mutex_unlock(&sensor_mutex);
 			break;
 		case CMD_SCOM:
 			break;
@@ -596,6 +652,7 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
 		case CMD_AVRG:
 			break;
 		case CMD_FORM:
+            pthread_mutex_lock(&sensor_mutex);
 			if (p_cmd->raw_params[0] == '\0') {
 				safe_serial_write(serial_fd, "Output format : %s\r\n", sensor_one->format_string);
 			} else if (p_cmd->raw_params[0] == '?') {
@@ -615,12 +672,14 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
 				parse_form_string(p_cmd->raw_params); // This is going to go through the remaing string after FORM, and build the compiled_form[] fields.
                 pthread_mutex_unlock(&sensor_mutex);
 			}
+            pthread_mutex_unlock(&sensor_mutex);
 			break;
 		case CMD_TIME:
 			break;
 		case CMD_DATE:
 			break;
 		case CMD_UNIT:
+            pthread_mutex_lock(&sensor_mutex);
 			// Parse up to two tokens: "UNIT Pa" or "UNIT P mmHg"
 		    char *sptr;
     		char *first = strtok_r(p_cmd->raw_params, " \t\r\n", &sptr);
@@ -657,8 +716,9 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
 			    // TODO: Implement per-variable unit storage
 		        sensor_one->units = new_unit;
         		safe_serial_write(serial_fd, "Unit: %s\r\n", get_unit_str(sensor_one->units));
-    		}
-			break;
+            }
+			pthread_mutex_unlock(&sensor_mutex);
+            break;
 		case CMD_DSEL:
 			break;
 		case CMD_DELETE:
@@ -702,7 +762,8 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
 		case CMD_ICAOQNH:
 			break;
 		case CMD_INVALID_CRC:
-			break;
+			safe_console_error("%s: Invalid CRC: %s\n", program_name, strerror(errno));
+            break;
 		case CMD_INVALID_ID:
 			safe_console_error("%s: Failed to open file: %s\n", program_name, strerror(errno));
 			break;
@@ -783,9 +844,9 @@ void* receiver_thread(void* arg) {
                     ParsedCommand local_cmd;
                     CommandType cmd_type = parse_command(line, &local_cmd);
 
-					pthread_mutex_lock(&sensor_mutex);   // <--- LOCK HERE
+					//pthread_mutex_lock(&sensor_mutex);   // <--- LOCK HERE
 		    		handle_command(cmd_type, &local_cmd); // handle received command here.
-                    pthread_mutex_unlock(&sensor_mutex); // <--- UNLOCK HERE
+                    //pthread_mutex_unlock(&sensor_mutex); // <--- UNLOCK HERE
                     len = 0;
                 } else { // empty line ignore
                 }
@@ -831,7 +892,7 @@ void* sender_thread(void* arg) {
 
 		// Determine if we should wait for a specific time or indefinitely
         if (sensor_one != NULL && sensor_one->mode == SMODE_RUN) {
-			interval = (sensor_one->intv_data.interval * sensor_one->intv_data.multiplier);
+			interval = sensor_one->intv_data.interval;
             // Calculate absolute time: Last Send Time + Interval
             // Use current REALTIME + (Interval - Time Since Last Send)
             clock_gettime(CLOCK_MONOTONIC, &ts);
