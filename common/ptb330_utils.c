@@ -39,7 +39,7 @@ int active_precision = 0;
  *				 Must be freed by the caller.
  */
 int init_ptb330_sensor(ptb330_sensor **ptr) {
-    *ptr = malloc(sizeof(ptb330_sensor));
+    *ptr = calloc(1, sizeof(ptb330_sensor));
     if (!*ptr) return -1;
 
     ptb330_sensor *s = *ptr;
