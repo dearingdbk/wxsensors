@@ -16,7 +16,7 @@
 // #define OUTPUT_STRING "\" \"  P1 \" \" P2 \" \" P3 \" \" ERR \" \" P \" \" P3H \\R \\N"
 // <space>P1<space>P2<space>P3<space>ERR<space>P<space>P3H\r \n
 
-#define OUTPUT_STRING "\\002 ADDR \",\" P \",\" P1 \",\" P2 \",\" P3 \",\" U \",\" ERR \",\" CSX \\R \\N" 
+#define OUTPUT_STRING "\\002 ADDR\",\"P\",\"P1\",\"P2\",\"P3\",\"U\",\"ERR\",\"CSX\\R\\N" 
 // <STX>ADDR","P","P1","P2","P3","U","ERR","CSX\\R\\N 
 FormItem compiled_form[MAX_FORM_ITEMS];
 int form_item_count = 0;
