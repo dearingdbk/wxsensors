@@ -69,12 +69,13 @@
  *
  *           Data includes: barometric pressure (mbar default), status
  *
- * Usage:    dsp8100 <file_path> [serial_port] [baud_rate] [RS232|RS422|RS485] [address]
- *           dsp8100 <file_path> // Defaults: /dev/ttyUSB0, 9600 baud, RS485, address 0 (direct mode)
+ * Usage:    dsp8100 <file_path> [serial_port] [baud_rate] [RS232|RS422|RS485] [address] [column]
+ *           dsp8100 <file_path> // Defaults: /dev/ttyUSB0, 9600 baud, RS485, address 0 (direct mode), column 1
  *
- *           The data file holds one reading per line, the first comma separated field is used as
- *           the pressure. Any further fields on the line are ignored. One line is consumed for
- *           every reading sent (R, *R, or an auto-send message).
+ *           The data file holds one reading per line. The pressure is taken from the comma separated
+ *           field given by [column] (1 = first field, the default), any other fields on the line are
+ *           ignored. This lets several instances share one multi-column file, each reading its own
+ *           column. One line is consumed for every reading sent (R, *R, or an auto-send message).
  *
  * Sensor:   Druck DPS8100 Barometric Pressure Sensor
  *           - TERPS (Trench Etched Resonant Pressure Sensor) technology
@@ -106,7 +107,7 @@
  * Mods:     15/12/2026 - Reworked to emulate one sensor per instance (removed sensor_two,
  *                        sensor_three, sensor_map and address reassignment), restructured to
  *                        match the other sensor programs (ptb330, tss928), added optional
- *                        [address] argument.
+ *                        [address] and [column] arguments.
  *
  */
 
@@ -137,6 +138,7 @@
 #define MIN_TRANS_INTERVAL 0.0f
 #define MAX_TRANS_INTERVAL 9999.0f
 #define MAX_DEVICE_ADDRESS 98
+#define MAX_DATA_COLUMN 32
 #define MAX_UNIT_TYPE 24
 #define NSEC_PER_SEC 1000000000L
 #define DEADLINE_GUARD_NSEC 1000L // 1 us, ensures dsp8100_is_ready_to_send() sees the whole interval elapsed after a timed wait.
@@ -156,6 +158,7 @@ char *file_path = NULL; // path to file
 volatile sig_atomic_t terminate = 0;
 
 int serial_fd = -1;
+int data_column = 1; // Which comma separated field of each data line is the pressure, 1 based. Set once in main before any thread starts.
 const char *program_name = "unknown";
 
 // This needs to be freed upon exit.
@@ -275,8 +278,8 @@ static bool command_is_for_sensor(const ParsedCommand *p_cmd) {
 
 /*
  * Name:         update_pressure_from_file
- * Purpose:      Reads the next line of the data file and stores its first field as the sensor's
- *               current pressure.
+ * Purpose:      Reads the next line of the data file and stores the field selected by data_column
+ *               as the sensor's current pressure.
  * Arguments:    None.
  *
  * Output:       None.
@@ -285,16 +288,23 @@ static bool command_is_for_sensor(const ParsedCommand *p_cmd) {
  * Assumptions:  file_ptr is open, sensor_one has been initialized.
  *
  * Bugs:         None known.
- * Notes:        If the file can't supply a line the last known reading is kept. A line which
- *               doesn't start with a number sets the pressure to zero.
- *               Lines with additional comma separated fields are fine, only the first is used.
+ * Notes:        If the file can't supply a line the last known reading is kept. A line where the
+ *               selected field is missing or isn't a number sets the pressure to zero.
+ *               Other comma separated fields on the line are ignored.
  */
 static void update_pressure_from_file(void) {
     char *line = get_next_line_copy(file_ptr, &file_mutex);
     if (line == NULL) return;
 
+    // Walk forward to the start of the selected field, 1 based.
+    const char *field = line;
+    for (int col = 1; col < data_column && field != NULL; col++) {
+        field = strchr(field, ',');
+        if (field != NULL) field++; // step past the comma.
+    }
+
     float pressure = 0.0f;
-    if (sscanf(line, "%f", &pressure) != 1) {
+    if (field == NULL || sscanf(field, "%f", &pressure) != 1) {
         DEBUG_PRINT("Malformed data line: %s\n", line);
         pressure = 0.0f;
     }
@@ -945,9 +955,9 @@ void* sender_thread(void* arg) {
 /*
  * Name:         Main
  * Purpose:      Main funstion, which opens up serial port, and creates a receiver and transmit threads to listen, and respond to commands
- *               over that serial port. Takes between one and five arguments. To change the serial device name or baud rate, supply
+ *               over that serial port. Takes between one and six arguments. To change the serial device name or baud rate, supply
  *               every argument before it too.
- *               i.e. dsp8100 <file_path> [serial_device] [baud_rate] [RS232|RS422|RS485] [address]
+ *               i.e. dsp8100 <file_path> [serial_device] [baud_rate] [RS232|RS422|RS485] [address] [column]
  *               uses ternary statements to set either default values for SERIAL_PORT, and BAUD_RATE which are defined above.
  *               (condition) ? (value if true) : (value if false)
  *
@@ -957,6 +967,7 @@ void* sender_thread(void* arg) {
  *               baud: the string value representing the proposed baud rate, this string is sent to get_baud_rate() which returns a speed_t value.
  *               mode: RS232, RS422 or RS485, RS485 is the default.
  *               address: the sensor's device address on an RS-485 bus 0-98, 0 (the default) is direct mode.
+ *               column: which comma separated field of each data line to read as the pressure, 1-32, 1 (the default) is the first.
  *
  * Output:       Prints to stderr the appropriate error messages if encountered.
  * Modifies:     None.
@@ -973,7 +984,7 @@ int main(int argc, char *argv[]) {
     program_name = argv[0]; // Global variable to hold the program name for console errors.
 
     if (argc < 2) {
-        safe_console_error("Usage: %s <file_path> <serial_device> <baud_rate> <RS422|RS485> [address]\n", argv[0]);
+        safe_console_error("Usage: %s <file_path> <serial_device> <baud_rate> <RS422|RS485> [address] [column]\n", argv[0]);
         cleanup_and_exit(1);
     }
 
@@ -987,6 +998,17 @@ int main(int argc, char *argv[]) {
             cleanup_and_exit(1);
         }
         address = (uint8_t)requested;
+    }
+
+    // Optional data column, 1 (the first field) unless supplied.
+    if (argc >= 7) {
+        char *end = NULL;
+        long requested = strtol(argv[6], &end, 10);
+        if (end == argv[6] || *end != '\0' || requested < 1 || requested > MAX_DATA_COLUMN) {
+            safe_console_error("%s: Invalid column '%s', expected 1-%d\n", program_name, argv[6], MAX_DATA_COLUMN);
+            cleanup_and_exit(1);
+        }
+        data_column = (int)requested;
     }
 
     file_path = argv[1];
