@@ -67,24 +67,25 @@ void init_coefficients() {
 
 
 /*
- * Name:         init_sensor
- * Purpose:      Initializes a barometric sensor.
- * Arguments:    ptr - a pointer to a bp_sensor struct.
+ * Name:         init_dsp8100_sensor
+ * Purpose:      Allocates and initializes a DPS8100 barometric sensor with default values.
+ * Arguments:    ptr - a pointer to a dsp8100_sensor pointer, used to return the allocated struct.
  *
  * Output:       Error message if unable to allocate memory for the struct.
  * Modifies:     Updates the default values of provided sensor.
- * Returns:      -1 on failure, 1 on success.
- * Assumptions:  current_u_of_m, is an extern defined global declared in barometric.c, and is set to 6 'hPa'.
+ * Returns:      0 on success, -1 on failure.
+ * Assumptions:  The provided ptr is a valid address of a pointer.
  *
  * Bugs:         None known.
- * Notes:
+ * Notes:        Must be freed by the caller.
  */
-int init_sensor(bp_sensor **ptr) {
-    *ptr = malloc(sizeof(bp_sensor));
+int init_dsp8100_sensor(dsp8100_sensor **ptr) {
+    *ptr = calloc(1, sizeof(dsp8100_sensor)); // calloc, so every field not set below starts at zero.
     if (*ptr == NULL) {
-        perror("Failed to allocate cur_sensor");
+        perror("Failed to allocate dsp8100_sensor");
         return -1;
     }
+    snprintf((*ptr)->serial_number, MAX_SERIAL_STR, "%s", "1234567"); // placeholder serial number.
     snprintf((*ptr)->model_number, MAX_MODEL_NUM - 1, "%s", "DPS8100"); // sets the default model number.
     snprintf((*ptr)->user_message, MAX_MSG_STR - 1, "%s", ""); // sets the default user message to empty string '\0'.
     (*ptr)->min_pressure = 0.0f;
@@ -94,7 +95,7 @@ int init_sensor(bp_sensor **ptr) {
 	(*ptr)->device_address = 0; // This is direct mode, our main, will re-address these sensors.
     (*ptr)->filter_number = 0; // sets the defualt filter factor to 0.
 	(*ptr)->filter_prescaler = 0; // sets the defualt filter pre-scaler to 0.
-	(*ptr)->transmission_interval = 0.0f; // sets the update rate to 1 reading/second
+	(*ptr)->transmission_interval = 0.0f; // auto-send off.
     (*ptr)->output_format = 1; // sets the defualt format to 1 R.
     (*ptr)->baud_rate = 9600; // Default to 9600
     (*ptr)->parity = 'N'; // I = Ignore, N = None, O = Odd, E = Even
@@ -113,13 +114,13 @@ int init_sensor(bp_sensor **ptr) {
     // Initialize the timer
     clock_gettime(CLOCK_MONOTONIC, &((*ptr)->last_send_time));
 
-    return 1;
+    return 0;
 }
 
 /*
  * Name:         get_pressure_units_text
  * Purpose:      gets matching text name of pressure units used.
- * Arguments:    ptr - a pointer to a bp_sensor struct.
+ * Arguments:    ptr - a pointer to a dsp8100_sensor struct.
  *
  * Output:       None.
  * Modifies:     None.
@@ -143,7 +144,7 @@ const char* get_pressure_units_text(uint8_t code) {
 
 /*
  * Name:         update_message
- * Purpose:      Updates the user message of the provided bp_sensor, with msg.
+ * Purpose:      Updates the user message of the provided dsp8100_sensor, with msg.
  * Arguments:    None
  *
  * Output:       None.
@@ -154,7 +155,7 @@ const char* get_pressure_units_text(uint8_t code) {
  * Bugs:         None known.
  * Notes:        None.
  */
-int update_message(bp_sensor **ptr, char *msg) {
+int update_message(dsp8100_sensor **ptr, char *msg) {
     snprintf((*ptr)->user_message, 16, "%s", msg); // sets the user message to msg.
 
     return 1;
@@ -163,18 +164,18 @@ int update_message(bp_sensor **ptr, char *msg) {
 
 /*
  * Name:         update_units
- * Purpose:      Updates the units varible of the provided bp_sensor struct with the corresponding value from unit_id.
+ * Purpose:      Updates the units varible of the provided dsp8100_sensor struct with the corresponding value from unit_id.
  * Arguments:    None
  *
  * Output:       None.
- * Modifies:     The units value of the provided bp_sensor.
+ * Modifies:     The units value of the provided dsp8100_sensor.
  * Returns:      -1 on failure, 1 on success.
  * Assumptions:
  *
  * Bugs:         None known.
  * Notes:
  */
-int update_units(bp_sensor **ptr, uint8_t unit_id) {
+int update_units(dsp8100_sensor **ptr, uint8_t unit_id) {
     if (unit_id < 25) {
         (*ptr)->pressure_units = unit_id; // sets default unit of measurement to unit ID.
         return 1;
@@ -184,19 +185,19 @@ int update_units(bp_sensor **ptr, uint8_t unit_id) {
 
 
 /*
- * Name:         is_ready_to_send
+ * Name:         dsp8100_is_ready_to_send
  * Purpose:      checks if a sensor is within its window to send data.
- * Arguments:    None
+ * Arguments:    s - pointer to the dsp8100_sensor to check.
  *
  * Output:       None.
- * Modifies:     The units value of the provided bp_sensor.
+ * Modifies:     The units value of the provided dsp8100_sensor.
  * Returns:      true if sensor is in the window, false if not enough time has gone by.
  * Assumptions:
  *
  * Bugs:         None known.
  * Notes:
  */
-bool is_ready_to_send(bp_sensor *s) {
+bool dsp8100_is_ready_to_send(dsp8100_sensor *s) {
     if (s == NULL || s->transmission_interval <= 0.0f) return false;
 
     struct timespec now;

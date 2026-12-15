@@ -14,6 +14,8 @@
 #define DSP8100_UTILS_H
 
 #include <stdbool.h>
+#include <stdint.h>
+#include <time.h>
 
 #define MAX_INPUT_STR 256
 #define MAX_SERIAL_STR 16
@@ -71,9 +73,9 @@ typedef struct {
     float current_pressure;
     float current_temperature;
 
-	// Time stamping for interleaved sensor data sending.
+	// Time of the last auto-send transmission (CLOCK_MONOTONIC).
 	struct timespec last_send_time;
-} bp_sensor;
+} dsp8100_sensor;
 
 
 // Command type enumeration
@@ -214,11 +216,10 @@ typedef struct {
 const char* get_pressure_units_text(uint8_t code);
 
 void init_coefficients();
-int init_sensor(bp_sensor **ptr);
-int update_message(bp_sensor **ptr, char *msg);
-int update_units(bp_sensor **ptr, uint8_t unit_id);
-void reassign_sensor_address(uint8_t old_addr, uint8_t new_addr);
-bool is_ready_to_send(bp_sensor *s);
+int init_dsp8100_sensor(dsp8100_sensor **ptr);
+int update_message(dsp8100_sensor **ptr, char *msg);
+int update_units(dsp8100_sensor **ptr, uint8_t unit_id);
+bool dsp8100_is_ready_to_send(dsp8100_sensor *s);
 
 /// END BAROMETRIC PRESSURE SENSOR
 
