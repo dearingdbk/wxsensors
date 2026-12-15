@@ -187,6 +187,8 @@ double get_scaled_pressure(float hpa_val, PTB330_Unit unit) {
  */
 void parse_form_string(const char *input) {
     form_item_count = 0;
+    active_width = 0;
+    active_precision = 0;
     const char *p = input;
 
     while (*p && form_item_count < (MAX_FORM_ITEMS)) { // This array is size 50, only add entries at 0-49.
@@ -248,6 +250,7 @@ void parse_form_string(const char *input) {
 				p++; // move pointer past '\\' or '#'
 				int dec_val = atoi(p);
 				while(*p && isdigit(*p)) p++; // Move pointer past the decimal code byte numbers.
+				compiled_form[form_item_count].type = FORM_LITERAL;
 				compiled_form[form_item_count].literal[0] = (unsigned char)dec_val;
 	            compiled_form[form_item_count].literal[1] = '\0';
 				form_item_count++;
@@ -360,7 +363,7 @@ void build_dynamic_output(ParsedMessage *p_msg, char *output_buf, size_t buf_len
                 // Fetch the CURRENT value of P1
 				if (compiled_form[i].width == 0) {
 				    // 0.0 case: Revert to default sensor precision
-    				written = snprintf(ptr, remaining, "%8.2f", get_scaled_pressure(p_msg->p1_pressure, p_msg->units));
+    				written = snprintf(ptr, remaining, "%.2f", get_scaled_pressure(p_msg->p1_pressure, p_msg->units));
 				} else {
     				// Custom case: Use the x.y provided by the user
     				written = snprintf(ptr, remaining, "%*.*f",
@@ -373,7 +376,7 @@ void build_dynamic_output(ParsedMessage *p_msg, char *output_buf, size_t buf_len
                 // Fetch the CURRENT value of P2
 				if (compiled_form[i].width == 0) {
 				    // 0.0 case: Revert to default sensor precision
-    				written = snprintf(ptr, remaining, "%8.2f", get_scaled_pressure(p_msg->p2_pressure, p_msg->units));
+    				written = snprintf(ptr, remaining, "%.2f", get_scaled_pressure(p_msg->p2_pressure, p_msg->units));
 				} else {
     				// Custom case: Use the x.y provided by the user
     				written = snprintf(ptr, remaining, "%*.*f",
@@ -386,7 +389,7 @@ void build_dynamic_output(ParsedMessage *p_msg, char *output_buf, size_t buf_len
                 // Fetch the CURRENT value of P3
 				if (compiled_form[i].width == 0) {
 				    // 0.0 case: Revert to default sensor precision
-    				written = snprintf(ptr, remaining, "%8.2f", get_scaled_pressure(p_msg->p3_pressure, p_msg->units));
+    				written = snprintf(ptr, remaining, "%.2f", get_scaled_pressure(p_msg->p3_pressure, p_msg->units));
 				} else {
     				// Custom case: Use the x.y provided by the user
     				written = snprintf(ptr, remaining, "%*.*f",
@@ -400,7 +403,7 @@ void build_dynamic_output(ParsedMessage *p_msg, char *output_buf, size_t buf_len
                 // Fetch the CURRENT value of P3
 				if (compiled_form[i].width == 0) {
 				    // 0.0 case: Revert to default sensor precision
-    				written = snprintf(ptr, remaining, "%8.2f", get_scaled_pressure(p_msg->p_average, p_msg->units));
+    				written = snprintf(ptr, remaining, "%.2f", get_scaled_pressure(p_msg->p_average, p_msg->units));
 				} else {
     				// Custom case: Use the x.y provided by the user
     				written = snprintf(ptr, remaining, "%*.*f",
@@ -455,7 +458,7 @@ void build_dynamic_output(ParsedMessage *p_msg, char *output_buf, size_t buf_len
 			case FORM_VAR_DP12: { // Delta p1 - p2
 				if (compiled_form[i].width == 0) {
 				    // 0.0 case: Revert to default sensor precision
-    				written = snprintf(ptr, remaining, "%8.2f", get_scaled_pressure((p_msg->p1_pressure - p_msg->p2_pressure), p_msg->units));
+    				written = snprintf(ptr, remaining, "%.2f", get_scaled_pressure((p_msg->p1_pressure - p_msg->p2_pressure), p_msg->units));
 				} else {
     				// Custom case: Use the x.y provided by the user
     				written = snprintf(ptr, remaining, "%*.*f",
@@ -468,7 +471,7 @@ void build_dynamic_output(ParsedMessage *p_msg, char *output_buf, size_t buf_len
 			case FORM_VAR_DP13: { // Delta p1 - p3
 				if (compiled_form[i].width == 0) {
 				    // 0.0 case: Revert to default sensor precision
-    				written = snprintf(ptr, remaining, "%8.2f", get_scaled_pressure((p_msg->p1_pressure - p_msg->p3_pressure),p_msg->units));
+    				written = snprintf(ptr, remaining, "%.2f", get_scaled_pressure((p_msg->p1_pressure - p_msg->p3_pressure),p_msg->units));
 				} else {
     				// Custom case: Use the x.y provided by the user
     				written = snprintf(ptr, remaining, "%*.*f",
@@ -481,7 +484,7 @@ void build_dynamic_output(ParsedMessage *p_msg, char *output_buf, size_t buf_len
 			case FORM_VAR_DP23: { // Delta p2 - p3
 				if (compiled_form[i].width == 0) {
 				    // 0.0 case: Revert to default sensor precision
-    				written = snprintf(ptr, remaining, "%8.2f", get_scaled_pressure((p_msg->p2_pressure - p_msg->p3_pressure), p_msg->units));
+    				written = snprintf(ptr, remaining, "%.2f", get_scaled_pressure((p_msg->p2_pressure - p_msg->p3_pressure), p_msg->units));
 				} else {
     				// Custom case: Use the x.y provided by the user
     				written = snprintf(ptr, remaining, "%*.*f",
@@ -496,7 +499,7 @@ void build_dynamic_output(ParsedMessage *p_msg, char *output_buf, size_t buf_len
 				double cor_altitude = get_scaled_pressure(get_hcp_pressure(p_msg->p_average, p_msg->altitude), p_msg->units);
 				if (compiled_form[i].width == 0) {
 				    // 0.0 case: Revert to default sensor precision
-    				written = snprintf(ptr, remaining, "%8.2lf", cor_altitude);
+    				written = snprintf(ptr, remaining, "%.2lf", cor_altitude);
 				} else {
     				// Custom case: Use the x.y provided by the user
     				written = snprintf(ptr, remaining, "%*.*lf",
@@ -509,7 +512,7 @@ void build_dynamic_output(ParsedMessage *p_msg, char *output_buf, size_t buf_len
 			case FORM_VAR_QFE: {
 				if (compiled_form[i].width == 0) {
 				    // 0.0 case: Revert to default sensor precision
-    				written = snprintf(ptr, remaining, "%8.2lf", get_scaled_pressure(p_msg->p_average, p_msg->units));
+    				written = snprintf(ptr, remaining, "%.2lf", get_scaled_pressure(p_msg->p_average, p_msg->units));
 				} else {
     				// Custom case: Use the x.y provided by the user
     				written = snprintf(ptr, remaining, "%*.*lf",
@@ -522,7 +525,7 @@ void build_dynamic_output(ParsedMessage *p_msg, char *output_buf, size_t buf_len
 			case FORM_VAR_TP1: {
 				if (compiled_form[i].width == 0) {
 				    // 0.0 case: Revert to default sensor precision
-    				written = snprintf(ptr, remaining, "%3.2lf", p_msg->p1_temperature);
+    				written = snprintf(ptr, remaining, "%.2lf", p_msg->p1_temperature);
 				} else {
     				// Custom case: Use the x.y provided by the user
     				written = snprintf(ptr, remaining, "%*.*lf",
@@ -535,7 +538,7 @@ void build_dynamic_output(ParsedMessage *p_msg, char *output_buf, size_t buf_len
 			case FORM_VAR_TP2: {
 				if (compiled_form[i].width == 0) {
 				    // 0.0 case: Revert to default sensor precision
-    				written = snprintf(ptr, remaining, "%3.2lf", p_msg->p2_temperature);
+    				written = snprintf(ptr, remaining, "%.2lf", p_msg->p2_temperature);
 				} else {
     				// Custom case: Use the x.y provided by the user
     				written = snprintf(ptr, remaining, "%*.*lf",
@@ -548,7 +551,7 @@ void build_dynamic_output(ParsedMessage *p_msg, char *output_buf, size_t buf_len
 			case FORM_VAR_TP3: {
 				if (compiled_form[i].width == 0) {
 				    // 0.0 case: Revert to default sensor precision
-    				written = snprintf(ptr, remaining, "%3.2lf", p_msg->p3_temperature);
+    				written = snprintf(ptr, remaining, "%.2lf", p_msg->p3_temperature);
 				} else {
     				// Custom case: Use the x.y provided by the user
     				written = snprintf(ptr, remaining, "%*.*lf",
@@ -590,7 +593,7 @@ void build_dynamic_output(ParsedMessage *p_msg, char *output_buf, size_t buf_len
 			    uint16_t cs4_val = calculate_cs4(output_buf, current_len);
 
 			    // Print the hex result into the buffer
-			    written = snprintf(ptr, remaining, "%02X", cs4_val);
+			    written = snprintf(ptr, remaining, "%04X", cs4_val);
 				break;
 			}
 			case FORM_VAR_CSX: {
