@@ -332,7 +332,7 @@ void process_and_send(ParsedMessage *msg) {
     local_sensor = *sensor_one;
     pthread_mutex_unlock(&sensor_mutex);
 
-    snprintf(msg_buffer, sizeof(msg_buffer), "{%c%02urdd\x20%03u;\x20%.2f;%%RH;%03u;%c;\x20%.2f;\xB0" "C;%03u;%c;nc;---.-\x20;\xB0" "C;000;\x20;%03u;%s;%s;%s\x20\x20\x20\x20\x20\x20\x20\x20;%03u;",
+    snprintf(msg_buffer, sizeof(msg_buffer), "{%c%02urdd\x20%03u;\x20%.2f;%%rh;%03u;%c;\x20%.2f;\xB0" "C;%03u;%c;nc;---.-\x20;\xB0" "C;000;\x20;%03u;%s;%s;%s\x20\x20\x20\x20\x20\x20\x20\x20;%03u;",
                                                             (char)local_sensor.unit_ident,  // Unit Identifier 'F'
                                                             (unsigned int)local_sensor.address,
                                                             (unsigned int)local_sensor.probe_type,
