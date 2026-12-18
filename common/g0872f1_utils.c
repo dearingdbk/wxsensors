@@ -96,17 +96,23 @@ double wet_bulb_temp_c(double temp_c, double rh_pct) {
     double wb_temp = temp_c * atan(STULL_C1 * sqrt(rh_pct + STULL_C2))
                    + atan(temp_c + rh_pct)
                    - atan(rh_pct - STULL_C3)
-                   + STULL_C4 * pow(rh_pct, 1.5) * atan(STULL_C5 * rh_pct)
+                   + STULL_C4 * rh_pct * sqrt(rh_pct) * atan(STULL_C5 * rh_pct)
                    - STULL_C6;
 
     return (wb_temp > temp_c) ? temp_c : wb_temp;
 }
 
 double get_ilr(double wet_bulb_temp) {
-    double wb_3 = pow(wet_bulb_temp, 3);
-    double wb_2 = pow(wet_bulb_temp, 2);
+    //double wb_3 = pow(wet_bulb_temp, 3); // Using pow(a,b) here is overkill, and requires math.h overhead.
+    //double wb_2 = pow(wet_bulb_temp, 2); 
 
-    return (-0.0071 * wb_3) - (0.1039 * wb_2) - (0.3904 * wet_bulb_temp) + 0.5545;
+    double ilr = ((ILR_COEFF_A * wet_bulb_temp + ILR_COEFF_B) * wet_bulb_temp + ILR_COEFF_C) * wet_bulb_temp + ILR_COEFF_D;
+    
+        // Clamp result to valid [0.0, 1.0] ratio bounds
+    if (ilr < 0.0) return 0.0;
+    if (ilr > 1.0) return 1.0;
+    return ilr;
+    // return (-0.0071 * wb_3) - (0.1039 * wb_2) - (0.3904 * wet_bulb_temp) + 0.5545;
 }
 
 /*

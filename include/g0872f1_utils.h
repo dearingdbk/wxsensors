@@ -39,6 +39,10 @@
 #define STULL_C4 0.00391838
 #define STULL_C5 0.023101
 #define STULL_C6 4.686035
+#define ILR_COEFF_A (-0.0071)
+#define ILR_COEFF_B (-0.1039)
+#define ILR_COEFF_C (-0.3904)
+#define ILR_COEFF_D ( 0.5545)
 
 typedef enum {
     SMODE_M1,  // Analog mode
