@@ -1,75 +1,105 @@
-/*
- * File:     	ptb330.c
- * Author:   	Bruce Dearing
- * Date:     	16/01/2026
- * Version:  	1.0
- * Purpose:  	Emulates a Vaisala PTB330 Digital Barometer over RS-232/RS-485/RS-422.
- * 				This program sets up a serial connection with two threads:
- * 					- Receiver thread: parses and responds to incoming Vaisala serial commands
- * 					- Sender thread: periodically transmits data based on SMODE settings
+/**
+ * @file      ptb330.c
+ * @author    Bruce Dearing
+ * @date      16/01/2026
+ * @version   1.1
+ * @brief     Emulates a Vaisala PTB330 Digital Barometer over RS-232/RS-485/RS-422.
  *
- * 				Supported commands (per Vaisala PTB330 Protocol):
- * 	Measurement Commands:
- * 				R         - Start continuous output (RUN mode)
- * 				S         - Stop continuous output (STOP mode)
- * 				SEND      - Request a single measurement message
- * 				INTV      - Set/Query continuous output interval (0-255 s/min/h/d)
+ * @details   This program sets up a serial connection with three threads:
+ *             - Receiver thread: parses and responds to incoming Vaisala serial commands.
+ *             - Sender thread: periodically transmits data while the sensor is in RUN mode.
+ *             - Signal thread: waits for SIGINT, SIGTERM or SIGQUIT and starts an orderly shutdown.
  *
- * 	Information Commands:
- * 				?         - Show device information (SN, SW version, etc.)
- * 				VERS      - Display product name and software version
- * 				SNUM      - Show serial numbers for device and modules
- * 				ERRS      - List and clear unacknowledged error flags
- * 				HELP      - Display list of available serial commands
+ * @par Commands
+ *            Commands marked "(stub)" are recognised but do nothing yet.
  *
- * 	Configuration Commands:
- * 				UNIT <u/q> - Set units (hPa, mbar, kPa, Pa, inHg, mmH2O, mmHg, torr, psi)
- * 				FORM <str> - Set custom output format string
- * 				SMODE <m>  - Set start mode (STOP, POLL, RUN, SEND)
- * 				ADDR <a>   - Set device address for RS-485 networking (0-255)
- * 				SERI <b p d s> - Set baud (up to 115200), parity, data bits, stop bits
- * 				SDELAY <n> - Set response delay (0-2540 ms)
- * 				ECHO <on/off> - Enable/Disable serial character echo
+ *            Measurement:
+ *            - `R`        Start continuous output (RUN mode).
+ *            - `S`        Stop continuous output (STOP mode).
+ *            - `SEND`     Request a single measurement message.
+ *            - `INTV`     Set the continuous output interval, 0-255 with unit s, min, h or d.
  *
- * 	Aeronautical/Adjustment Commands:
- * 				HHCP <m>   - Set altitude for Height Corrected Pressure (HCP)
- * 				HQNH <m>   - Set altitude for QNH corrected pressure
- * 				HQFE <m>   - Set altitude for QFE corrected pressure
- * 				TQFE <deg> - Set temperature for QFE calculation
- * 				PSTAB <hPa> - Set pressure stability indicator limit
- * 				AVRG <s>   - Set measurement averaging time (0-600 seconds)
+ *            Information:
+ *            - `?`        Show device information.
+ *            - `VERS`     Display product name and software version.
+ *            - `SNUM`     Show serial numbers for the device and modules.
+ *            - `BNUM`     Show batch numbers for the device and modules.
+ *            - `ERRS`, `HELP`, `LOCK`, `MODS`, `CON`, `RESET` (stub).
  *
- * 	Output format:
- * 				Configurable via FORM command.
- * 				Default: P = <value> <unit> (e.g., "P = 1013.25 hPa")
- * 				Communication: 9600 8N1 (default), user-configurable
- * 				Line termination: <CR><LF>
+ *            Configuration:
+ *            - `UNIT <u>` or `UNIT <q> <u>`  Set units (hPa, mbar, bar, kPa, Pa, inHg, mmH2O, inH2O, mmHg, torr, psi).
+ *            - `FORM <str>`   Set the custom output format string; `FORM` shows it, `FORM ??` lists the variables.
+ *            - `SMODE <m>`    Set the mode (STOP, POLL, RUN, SEND).
+ *            - `ADDR <a>`     Set the device address for RS-485 networking (0-255).
+ *            - `SERI <b p d s>` Set baud, parity, data bits and stop bits. Only stored and reported.
+ *            - `ECHO <on/off>` Set the echo flag. Only stored and reported.
+ *            - `OPEN <addr>`, `CLOSE`  Open or close the line in POLL mode.
+ *            - `SDELAY` (stub).
  *
- * 	Networking (RS-485):
- * 				Supports address-based polling for up to 255 devices.
- * 				Commands: OPEN <addr>, CLOSE, SEND <addr>
+ *            Aeronautical and adjustment (stub): `HHCP`, `HQNH`, `HQFE`, `TQFE`, `PSTAB`, `AVRG`,
+ *            `DPMAX`, `ICAOQNH`, `SCOM`, and the calibration, logging and analog/relay commands.
  *
- * 	Sensor:    	Vaisala PTB330 BAROCAP Digital Barometer
- * 					- Sensor Tech: Vaisala BAROCAP (Silicon Capacitive Absolute Pressure)
- * 					- Redundancy: 1, 2, or 3 internal sensors (Class A or Class B)
- * 					- Range: 500-1100 hPa (Standard), 50-1100 hPa (Extended)
- * 					- Accuracy: ±0.10 hPa (Class A at 20°C)
- * 					- Resolution: 0.01 hPa (Class A)
- * 					- Long-term stability: ±0.1 hPa/year
- * 					- Operating temp: -40°C to +60°C
- * 					- Output: RS-232, RS-485, RS-422, USB, or Analog (optional)
+ * @par Output format
+ *            Configurable with the FORM command. The default is described at OUTPUT_STRING in
+ *            ptb330_utils.c. Line termination comes from `\R\N` in the FORM string and a further
+ *            CR LF is always added after each message.
+ *            Default serial settings: 4800 baud, 8N1.
  *
- * 	Note: 		PTB330 calculates WMO pressure trend/tendency (3-hour history).
- * 				Supports PA11A emulation mode for legacy system replacement.
+ * @par Networking (RS-485)
+ *            Address-based polling for up to 255 devices: `OPEN <addr>`, `CLOSE`.
+ *            `SEND <addr>` is not yet filtered by address.
  *
- * Mods:
+ * @par Data file
+ *            One record per line, comma separated, see ParsedMessage:
+ *            `P1,P2,P3,TP1,TP2,TP3,Err1,Err2,Err3,Pavg,Trend,Tendency`
+ *            e.g. `1013.25,1013.24,1013.26,23.4,23.5,23.2,0,0,0,1013.25,0.00,0`.
+ *            Reading starts again from the first line at the end of the file.
  *
+ * @par Usage
+ *            @code
+ *            ptb330 <file_path>
+ *            ptb330 <file_path> <serial_port> <baud_rate> <RS422|RS485>
+ *            @endcode
+ *            With only the file given the port is /dev/ttyUSB0 at 4800 baud, RS-485.
+ *            The port must match `^/dev/tty(S|USB|ACM|V|v|pts/)[0-9]+$` (checked by is_valid_tty()).
+ *
+ * @par Sensor
+ *            Vaisala PTB330 BAROCAP Digital Barometer
+ *            - Sensor tech: Vaisala BAROCAP (silicon capacitive absolute pressure)
+ *            - Redundancy: 1, 2 or 3 internal sensors (Class A or Class B)
+ *            - Range: 500-1100 hPa (standard), 50-1100 hPa (extended)
+ *            - Accuracy: +/-0.10 hPa (Class A at 20 degrees C)
+ *            - Resolution: 0.01 hPa (Class A)
+ *            - Long-term stability: +/-0.1 hPa/year
+ *            - Operating temperature: -40 to +60 degrees C
+ *            - Output: RS-232, RS-485, RS-422, USB, or analog (optional)
+ *
+ * @note      The PTB330 calculates the WMO pressure trend/tendency (3-hour history) and supports
+ *            a PA11A emulation mode for legacy system replacement.
+ *
+ * @par Mods
+ *   - 16/01/2026 1.0 Initial version.
+ *   - 18/12/2026 1.1 Review fixes:
+ *       - SERI, UNIT (query) and FORM (set) no longer lock the sensor mutex twice or leave it
+ *         locked, which froze the receiver thread and blocked shutdown.
+ *       - INTV echoes the value entered (it printed seconds next to the unit label); minutes,
+ *         hours and days now send on time (see ptb330_utils.c) and the day multiplier no longer overflows.
+ *       - Added the `S` (stop) command; `lcp3` and `delete` now match.
+ *       - INFO shows the current date and uses re-entrant localtime_r().
+ *       - SERI reads the sensor settings under the lock before printing.
+ *       - Sender thread re-checks `terminate` under the mutex before waiting.
+ *       - Receiver thread backs off after a hard read error.
+ *       - pthread_create() errors report the returned code; recv_thread is no longer joined twice.
+ *       - Declarations after case labels are now inside braces.
+ *       - Doxygen comments.
+ *       - `terminate` is an atomic_bool (atomic_store()/atomic_load()).
  */
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <strings.h>
 #include <stdbool.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -77,6 +107,7 @@
 #include <termios.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <time.h>
 #include <ctype.h>
 #include <poll.h>
@@ -86,14 +117,30 @@
 #include "file_utils.h"
 #include "ptb330_utils.h"
 
-#define SERIAL_PORT "/dev/ttyUSB0"   // Adjust as needed, main has logic to take arguments for a new location
-#define BAUD_RATE   B4800	     // Adjust as needed, main has logic to take arguments for a new baud rate
-#define MAX_CMD_LENGTH 256
-#define MAX_MSG_LENGTH 512
-#define CPU_WAIT_USEC 10000
+/**
+ * @defgroup ptb330_config Program configuration
+ * @brief    Compile-time defaults and buffer sizes.
+ * @{
+ */
+#define SERIAL_PORT "/dev/ttyUSB0"   /**< Default serial device; main() can take a new one as an argument. */
+#define BAUD_RATE   B4800            /**< Default baud rate; main() can take a new one as an argument. */
+#define MAX_CMD_LENGTH 256           /**< Size of the receive buffer. */
+#define MAX_MSG_LENGTH 512           /**< Size of the buffer a data message is built in. */
+#define CPU_WAIT_USEC 10000          /**< Pause in microseconds when the serial port has no data. */
+/** @} */
 
-#define DEBUG_MODE // Comment this line out to disable all debug prints
+/**
+ * @def DEBUG_MODE
+ * @brief Define to enable DEBUG_PRINT(); comment the definition out to remove every debug print.
+ */
+#define DEBUG_MODE
 
+/**
+ * @def DEBUG_PRINT
+ * @brief printf-style debug output prefixed with "DEBUG: ". Expands to nothing when #DEBUG_MODE is not defined.
+ * @param fmt  printf format string.
+ * @param ...  Format arguments.
+ */
 #ifdef DEBUG_MODE
     #define DEBUG_PRINT(fmt, ...) printf("DEBUG: " fmt, ##__VA_ARGS__)
 #else
@@ -101,48 +148,69 @@
 #endif
 
 
-FILE *file_ptr = NULL; // Global File pointer
-char *file_path = NULL; // path to file
+/**
+ * @defgroup ptb330_globals Shared program state
+ * @brief    Globals shared by the threads.
+ * @{
+ */
+FILE *file_ptr = NULL;   /**< Data file being replayed. Access is serialised by file_mutex. */
+char *file_path = NULL;  /**< Path of the data file, taken from argv[1]. */
 
-// Shared state
-volatile sig_atomic_t terminate = 0;
+/**
+ * @brief Set to true to ask every thread to finish.
+ * @details Written by the signal thread and cleanup_and_exit(), read by the other threads.
+ *          Waiting threads are woken through #sensor_cond and must re-check this flag while
+ *          holding #sensor_mutex before they wait.
+ */
+atomic_bool terminate = false;
 
-int serial_fd = -1;
-const char *program_name = "unknown";
+int serial_fd = -1;                    /**< Open serial port, or -1 when closed. */
+const char *program_name = "unknown";  /**< argv[0], used in console messages. */
 
-// This needs to be freed upon exit.
-ptb330_sensor *sensor_one = NULL; // Global pointer to struct for atmosvue30 sensor .
+ptb330_sensor *sensor_one = NULL;      /**< The emulated sensor. Allocated by init_ptb330_sensor(); freed in cleanup_and_exit(). */
+/** @} */
 
-/* Synchronization primitives */
-static pthread_mutex_t file_mutex = PTHREAD_MUTEX_INITIALIZER; // protects file_ptr / file access
-static pthread_mutex_t sensor_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t  sensor_cond; // Moved initialization down to main, to change REALTIME Clock to MONOTONIC.
+/**
+ * @defgroup ptb330_sync Synchronisation primitives
+ * @brief    Mutexes and condition variable shared by the threads.
+ * @{
+ */
+static pthread_mutex_t file_mutex = PTHREAD_MUTEX_INITIALIZER;   /**< Protects #file_ptr / file access. */
+static pthread_mutex_t sensor_mutex = PTHREAD_MUTEX_INITIALIZER; /**< Protects #sensor_one and the compiled FORM string. It is not recursive: never lock it twice. */
+static pthread_cond_t  sensor_cond; /**< Wakes the sender thread. Initialised in main() so it can use CLOCK_MONOTONIC. */
+/** @} */
 
-// Global pointers to receiver and sender threads.
-pthread_t recv_thread, send_thread, sig_thread;
+/**
+ * @defgroup ptb330_threads Thread handles
+ * @brief    Thread handles and flags saying whether each thread was started.
+ * @{
+ */
+pthread_t recv_thread;  /**< Receiver thread, see receiver_thread(). */
+pthread_t send_thread;  /**< Sender thread, see sender_thread(). */
+pthread_t sig_thread;   /**< Signal thread, see signal_thread(). */
 
-bool recv_thread_created = false;
-bool send_thread_created = false;
-bool sig_thread_created = false;
+bool recv_thread_created = false;  /**< True once #recv_thread has been started and not yet joined. */
+bool send_thread_created = false;  /**< True once #send_thread has been started and not yet joined. */
+bool sig_thread_created = false;   /**< True once #sig_thread has been started and not yet joined. */
 
-bool sensor_cond_init = false;
+bool sensor_cond_init = false;     /**< True once #sensor_cond has been initialised. */
+/** @} */
 
-/*
- * Name:         cleanup_and_exit
- * Purpose:      helper function to cleanup sensors, and arrays.
- * Arguments:    exit_code, the exit code to send on close.
+/**
+ * @brief   Stops the threads, releases every resource and exits the program.
  *
- * Output:       None.
- * Modifies:     Frees, sensors, sensor_map, closes file descriptors, and serial devices.
- * Returns:      None.
- * Assumptions:
+ * @param[in] exit_code  Exit status passed to exit().
  *
- * Bugs:         None known.
- * Notes:
+ * @details Sets #terminate and wakes the sender, joins the receiver, sender and signal threads
+ *          (the signal thread is cancelled first), destroys the mutexes and condition variable,
+ *          frees the sensor, flushes and closes the serial port, closes the data file, then calls
+ *          the console and serial cleanup functions.
+ *
+ * @note    Does not return. Safe to call at any point in main(), including before the threads exist.
  */
 void cleanup_and_exit(int exit_code) {
 	pthread_mutex_lock(&sensor_mutex);
-    terminate = 1;
+    atomic_store(&terminate, true);
 	if (sensor_cond_init) pthread_cond_broadcast(&sensor_cond);
     pthread_mutex_unlock(&sensor_mutex);
 
@@ -181,22 +249,22 @@ void cleanup_and_exit(int exit_code) {
 // ---------------- Command handling ----------------
 
 
-/*
- * Name:         parse_message
- * Purpose:      Tokenizes a space-delimited sensor string and populates a ParsedMessage struct.
- * Arguments:    msg: the raw input string to be parsed (modified by strtok_r).
- * 				 p_message: pointer to the struct where parsed data will be stored.
+/**
+ * @brief   Splits a data-file line into a #ParsedMessage and adds the current sensor settings.
  *
- * Output:       None (internal debug prints to console only).
- * Modifies:     p_message: overwrites with new data.
- * 				 msg: the input string is modified (nulls inserted by strtok_r).
- * Returns:      None
- * Assumptions:  msg is a valid space-delimited string matching the sensor protocol.
- *               p_message has been allocated by the caller.
+ * @param[in,out] msg        The line to parse. It is modified (commas are replaced by NULs by strtok_r).
+ * @param[out]    p_message  Receives the parsed values. It is zeroed first.
  *
- * Bugs:         None known.
- * Notes:        Uses a local macro NEXT_T to sequence through 32 expected fields.
- *               Ensures string fields (METAR, BLM) are safely null-terminated.
+ * @details Line format: `P1,P2,P3,TP1,TP2,TP3,Err1,Err2,Err3,Pavg,Trend,Tendency`,
+ *          e.g. `1013.25,1013.24,1013.26,23.4,23.5,23.2,0,0,0,1013.25,0.00,0`.
+ *          An error field of 1 gives #IS_ERROR; anything else gives #NO_ERROR. Missing fields stay 0.
+ *          The altitude, serial number, address and units are then copied from #sensor_one
+ *          while holding #sensor_mutex.
+ *
+ * @pre     @p msg is a writable NUL-terminated string, @p p_message is allocated by the caller
+ *          and #sensor_one is initialised.
+ *
+ * @note    A blank or non-numeric line gives zeros rather than an error.
  */
 void parse_message(char *msg, ParsedMessage *p_message) {
 	memset(p_message, 0, sizeof(ParsedMessage)); // zero out the ParsedMessage struct.
@@ -204,6 +272,7 @@ void parse_message(char *msg, ParsedMessage *p_message) {
 	char *token; // Where we temporarily store each token.
 
 	if ((token = strtok_r(msg, ",", &saveptr))) p_message->p1_pressure = atof(token);  // Set P1 pressure.
+   	/// @cond INTERNAL
    	#define NEXT_T strtok_r(NULL, ",", &saveptr) // Small macro to keep the code below cleaner.
 	// These are pulled from a text file in this format:
 	// 1013.25,1013.24,1013.26,23.4,23.5,23.2,0,0,0,1013.25,0.00
@@ -232,6 +301,7 @@ void parse_message(char *msg, ParsedMessage *p_message) {
 	if ((token = NEXT_T)) p_message->trend = atof(token); // Set Pressure Trend.
 	if ((token = NEXT_T)) p_message->tendency = atof(token); // Set Pressure Tendency.
 	#undef NEXT_T
+	/// @endcond
     pthread_mutex_lock(&sensor_mutex);
 	p_message->altitude = sensor_one->hcp_altitude; // Update the sensor hcp_altitude.
 	strncpy(p_message->serial_num, sensor_one->serial_number, MAX_SN_LEN - 1); // Copy the serial numbers over.
@@ -241,18 +311,16 @@ void parse_message(char *msg, ParsedMessage *p_message) {
     pthread_mutex_unlock(&sensor_mutex);
 }
 
-/*
- * Name:         process_and_send
- * Purpose:      Parse a data line, format the message string, and send with CRC.
- * Arguments:    msg: Pointer to the ParsedMessage struct containing the data stripped from the file/buffer.
+/**
+ * @brief   Formats one data message from the compiled FORM string and sends it on the serial port.
  *
- * Output:       Prints the formatted sensor message with STX/ETX and CRC to serial.
- * Modifies:     None.
- * Returns:      None.
- * Assumptions:  sensor is initialized, and the msg has data fields filled.
+ * @param[in] msg  The parsed data to send. Does nothing if NULL.
  *
- * Bugs:         None known.
- * Notes:        Ensures the 32-field format matches the hardware specification.
+ * @details The message is built by build_dynamic_output() while holding #sensor_mutex, then written
+ *          without the lock followed by CR LF.
+ *
+ * @note    The default FORM string already ends in CR LF, so each default message is followed by a
+ *          blank line.
  */
 void process_and_send(ParsedMessage *msg) {
 
@@ -264,19 +332,16 @@ void process_and_send(ParsedMessage *msg) {
 	safe_serial_write(serial_fd, "%s\r\n", msg_buffer);
 }
 
-/*
- * Name:         parse_command
- * Purpose:      Translates a received string to command enum.
- * Arguments:    buf: the string to translate to a command enum.
- * 				 cmd: the ParsedMessage struct to store values in.
+/**
+ * @brief   Translates a received line into a #CommandType and its parameters.
  *
- * Output:       None.
- * Modifies:     None.
- * Returns:      returns an enum representing the correct command, or Unknown Command as the default.
- * Assumptions:  The string recieved is a string and should be able to translate to one of the commands.
+ * @param[in]  buf  The received text, e.g. `UNIT Pa`. Leading white space is skipped.
+ * @param[out] cmd  Receives the result. It is zeroed first. Its `raw_params` holds the text after the command word.
  *
- * Bugs:         None known.
- * Notes:
+ * @return  The recognised command, or #CMD_UNKNOWN (also if @p buf or @p cmd is NULL).
+ *
+ * @details The command word is matched case-insensitively against #cmd_table and must be a whole
+ *          word, so `R` does not match `RESET`. It may be followed by white space, `?` or `=`.
  */
 CommandType parse_command(const char *buf, ParsedCommand *cmd) {
     if (buf == NULL || cmd == NULL) return CMD_UNKNOWN;
@@ -316,19 +381,18 @@ CommandType parse_command(const char *buf, ParsedCommand *cmd) {
 }
 
 
-/*
- * Name:         handle_command
- * Purpose:      Handle each command and send response on serial.
- * Arguments:    cmd: the command enum we want to handle.
- *		 buf: the original command string recieved to pass back as required.
+/**
+ * @brief   Carries out one received command and sends the response on the serial port.
  *
- * Output:       Prints to serial port the requsite response to the command.
- * Modifies:     None.
- * Returns:      None.
- * Assumptions:  None.
+ * @param[in]     cmd    The command to handle.
+ * @param[in,out] p_cmd  The parsed command; `raw_params` is tokenised in place by some commands.
  *
- * Bugs:         None known.
- * Notes:
+ * @details Implemented: `BNUM`, `SERI`, `SNUM`, `?` (INFO), `ECHO`, `VERS`, `CON` (debug print),
+ *          `R`, `S`, `INTV`, `SEND`, `SMODE`, `ADDR`, `OPEN`, `CLOSE`, `FORM`, `UNIT`.
+ *          The remaining commands are recognised and ignored.
+ *          Every access to #sensor_one takes #sensor_mutex, and the mutex is released on every path.
+ *
+ * @note    Changes of mode or interval wake the sender thread through #sensor_cond.
  */
 void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
 
@@ -340,7 +404,7 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
 									"Module 2:", sensor_one->module_two.batch_num,
 									"Module 3:", sensor_one->module_three.batch_num);
 			break;
-        case CMD_SERI:
+        case CMD_SERI: {
 				if (p_cmd->raw_params[0] != '\0') { // changes required.
     				// Tokenize the parameters (works for "9600 o 1" or "o", or any order of params)
     				char *saveptr;
@@ -363,11 +427,11 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
         					} else if (c == '7' || c == '8') {
             					pthread_mutex_lock(&sensor_mutex);	
                                 sensor_one->data_f = c - '0';
-                                pthread_mutex_lock(&sensor_mutex);
+                                pthread_mutex_unlock(&sensor_mutex);
         					} else if (c == '1' || c == '2') {
             					pthread_mutex_lock(&sensor_mutex);
                                 sensor_one->stop_b = c - '0';
-                                pthread_mutex_lock(&sensor_mutex);
+                                pthread_mutex_unlock(&sensor_mutex);
         					} else safe_console_error("Incorrect serial communications change request.\r\n");
     					} else if (len >= 3 && isdigit((unsigned char)token[0])) {
         					// Handle Baud rate
@@ -376,7 +440,7 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
             					if (b == baud_table[t].baud_num) {
                 				    pthread_mutex_lock(&sensor_mutex);
                                     sensor_one->baud = t;
-                                    pthread_mutex_lock(&sensor_mutex);
+                                    pthread_mutex_unlock(&sensor_mutex);
                 				break; // Exit loop once match is found
             					}
         					}
@@ -384,12 +448,19 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
     					token = strtok_r(NULL, " ", &saveptr);
 					}
 				}
+				pthread_mutex_lock(&sensor_mutex);
+				BaudRateCode cur_baud = sensor_one->baud; // Copy under the lock, print after releasing it.
+				char cur_parity = (char)sensor_one->parity;
+				int cur_data = (int)sensor_one->data_f;
+				int cur_stop = (int)sensor_one->stop_b;
+				pthread_mutex_unlock(&sensor_mutex);
 				safe_serial_write(serial_fd, "Baud P D S\t: %d %c %d %d\n",
-								baud_table[sensor_one->baud].baud_num,
-								sensor_one->parity,
-								(int)sensor_one->data_f,
-								(int)sensor_one->stop_b);
+								baud_table[cur_baud].baud_num,
+								cur_parity,
+								cur_data,
+								cur_stop);
 			break;
+			}
         case CMD_SNUM:
 			safe_serial_write(serial_fd, "PTB330 Serial Numbers:\n\tSensor: %s\n\t%s %s\n\t%s %s\n\t%s %s\r\n",
 									sensor_one->serial_number,
@@ -403,10 +474,14 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
 			break;
 		case CMD_LOCK:
 			break;
-		case CMD_INFO:
+		case CMD_INFO: {
 			char current_time[20];
+			char current_date[MAX_DATE_STR];
 			time_t now = time(NULL);
-			strftime(current_time, sizeof(current_time), "%H:%M:%S", localtime(&now));
+			struct tm now_tm;
+			localtime_r(&now, &now_tm); // Re-entrant: build_dynamic_output() also asks for the time.
+			strftime(current_time, sizeof(current_time), "%H:%M:%S", &now_tm);
+			strftime(current_date, sizeof(current_date), "%Y-%m-%d", &now_tm);
             ptb330_sensor local_sensor;
             pthread_mutex_lock(&sensor_mutex);
             local_sensor = *sensor_one;
@@ -434,7 +509,7 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
 								local_sensor.format_string,
 								local_sensor.date_string,
 								"VAISALA",
-								local_sensor.date_string,
+								current_date,
 								current_time,
 								baud_table[local_sensor.baud].baud_num,
 								local_sensor.parity,
@@ -445,6 +520,7 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
 								local_sensor.address,
 								local_sensor.echo_enabled ? 1 : 0);
 			break;
+		}
 		case CMD_ECHO:
 			if (p_cmd->raw_params[0] != '\0') {
     			char *saveptr;
@@ -482,6 +558,12 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
 		case CMD_R:
 			pthread_mutex_lock(&sensor_mutex);
             sensor_one->mode = SMODE_RUN;
+			pthread_cond_signal(&sensor_cond); // Wake our sender thread, to check if our mode has changed.
+            pthread_mutex_unlock(&sensor_mutex);
+			break;
+		case CMD_S:
+			pthread_mutex_lock(&sensor_mutex);
+            sensor_one->mode = SMODE_STOP;
 			pthread_cond_signal(&sensor_cond); // Wake our sender thread, to check if our mode has changed.
             pthread_mutex_unlock(&sensor_mutex);
 			break;
@@ -554,13 +636,13 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
                 pthread_mutex_lock(&sensor_mutex);
         		sensor_one->intv_data.interval = (long)val * multiplier;
 				sensor_one->intv_data.multiplier = multiplier;
-				safe_serial_write(serial_fd, "Output interval %d %s\r\n", sensor_one->intv_data.interval, sensor_one->intv_data.interval_units);
+				safe_serial_write(serial_fd, "Output interval %d %s\r\n", val, sensor_one->intv_data.interval_units);
                 pthread_mutex_unlock(&sensor_mutex);
     		}
 			pthread_cond_signal(&sensor_cond); // Wake our sender thread, to check if our mode has changed.
     		break;
 		}
-		case CMD_SEND:
+		case CMD_SEND: {
         	char *line = get_next_line_copy(file_ptr, &file_mutex);
 
         	if (line) {
@@ -572,7 +654,8 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
 				line = NULL;
         	}
 			break;
-		case CMD_SMODE:
+		}
+		case CMD_SMODE: {
 			char *saveptr;
 			char *token = strtok_r(p_cmd->raw_params, " ", &saveptr);
 			if (token != NULL) {
@@ -597,6 +680,7 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
 			}
 			pthread_cond_signal(&sensor_cond); // Wake our sender thread, to check if our mode has changed.
 			break;
+		}
 		case CMD_SDELAY:
             break;
 		case CMD_ADDR:
@@ -666,12 +750,10 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
 				      safe_console_error("Invalid Command Format: %s\n", strerror(errno));
 				}
 			} else {
-				pthread_mutex_lock(&sensor_mutex);
                 strncpy(sensor_one->format_string, p_cmd->raw_params, MAX_FORM_STR - 1); // Copy the param string to the sensor, error handling?
 				sensor_one->format_string[MAX_FORM_STR - 1] = '\0';
 				parse_form_string(p_cmd->raw_params); // This is going to go through the remaing string after FORM, and build the compiled_form[] fields.
-                pthread_mutex_unlock(&sensor_mutex);
-			}
+				}
             pthread_mutex_unlock(&sensor_mutex);
 			break;
 		case CMD_TIME:
@@ -688,6 +770,7 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
     		if (!first || first[0] == '\0' || first[0] == '?') {
         		// Query current unit setting
         		safe_serial_write(serial_fd, "Unit: %s\r\n", get_unit_str(sensor_one->units));
+        		pthread_mutex_unlock(&sensor_mutex);
         		break;
     		}
 
@@ -782,19 +865,17 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
 
 // ---------------- Threads ----------------
 
-/*
- * Name:         signal_thread
- * Purpose:      Captures any kill signals, and sets volitile bool 'terminate' and 'kill_flag' to true,
-				 allowing the while loop to break, and threads to join.
- * Arguments:    None
+/**
+ * @brief   Signal thread: waits for SIGINT, SIGTERM or SIGQUIT and starts the shutdown.
  *
- * Output:       None.
- * Modifies:     Changes terminate to true.
- * Returns:      None.
- * Assumptions:  Terminate is set to false.
+ * @param[in] arg  Unused.
  *
- * Bugs:         None known.
- * Notes:        Signal handler: must do async-safe ops only (set sig_atomic_t flags)
+ * @return  NULL.
+ *
+ * @details Blocks in sigwait(). On a signal it sets #terminate and wakes the sender through
+ *          #sensor_cond. main() is waiting to join this thread, then calls cleanup_and_exit().
+ *
+ * @pre     The three signals are blocked in every thread (main() does this before creating threads).
  */
 void* signal_thread(void* arg) {
     (void)arg;
@@ -807,7 +888,7 @@ void* signal_thread(void* arg) {
 
     sigwait(&wait_set, &sig);     // Blocks until a signal arrives
 
-    terminate = 1;
+    atomic_store(&terminate, true);
 
     // Now safely wake any threads
     pthread_mutex_lock(&sensor_mutex);
@@ -817,23 +898,25 @@ void* signal_thread(void* arg) {
     return NULL;
 }
 
-/*
- * Name:         receiver_thread
- * Purpose:      thread which reads from a serial port, checks if there is data, if there is data read,
- *               it parses the string as a command, and sends the command to handle_command() function.
- * Arguments:    arg: thread arguments.
+/**
+ * @brief   Receiver thread: reads commands from the serial port and answers them.
  *
- * Output:       None.
- * Modifies:     None.
- * Returns:      NULL.
- * Assumptions:  serial port will have data, and that data will translate to a command.
+ * @param[in] arg  Unused.
+ *
+ * @return  NULL when #terminate is set.
+ *
+ * @details Collects characters until a CR or LF, then calls parse_command() and handle_command().
+ *          A line longer than #MAX_CMD_LENGTH is discarded. Sleeps #CPU_WAIT_USEC when the port has
+ *          no data, and 0.1 s after a read error other than "try again".
+ *
+ * @note    The echo setting is stored by the ECHO command but received characters are not echoed.
  */
 void* receiver_thread(void* arg) {
     (void)arg;
     char line[MAX_CMD_LENGTH];
     size_t len = 0;
 
-    while (!terminate) {
+    while (!atomic_load(&terminate)) {
         char c;
         int n = read(serial_fd, &c, 1);
         if (n > 0) {
@@ -857,8 +940,9 @@ void* receiver_thread(void* arg) {
                     	len = 0;
                   }
               }
-        } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+        } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
             perror("read");
+            usleep(100000); // Hard error: back off instead of spinning.
         } else {
             // no data available n == 0, avoid busy loop
             usleep(CPU_WAIT_USEC);
@@ -867,19 +951,19 @@ void* receiver_thread(void* arg) {
     return NULL;
 }
 
-/*
- * Name:         sender_thread
- * Purpose:      On continuous == 1 and assuming terminate != 1 it will get the next line from a specified file, usinf
- *               get_next_line_copy() and send that line to the serial device using safe_write_response() function every 2 seconds.
- * Arguments:    arg: thread arguments.
+/**
+ * @brief   Sender thread: transmits data continuously while the sensor is in RUN mode.
  *
- * Output:       Error messages if encountered, prints to serial device.
- * Modifies:     None.
- * Returns:      NULL.
- * Assumptions:  serial port will have data, and that data will translate to a command.
+ * @param[in] arg  Unused.
  *
- * Bugs:         None known.
- * Notes:
+ * @return  NULL when #terminate is set.
+ *
+ * @details In #SMODE_RUN it waits up to `intv_data.interval` seconds on #sensor_cond; in any other
+ *          mode it waits with no timeout. When woken it asks ptb330_is_ready_to_send() whether
+ *          the interval has elapsed, and if so reads the next data line and sends it. Mode and
+ *          interval changes wake it early. Before every wait it re-checks #terminate while holding
+ *          #sensor_mutex so a shutdown request is not missed. The serial and file I/O happen
+ *          without the mutex held.
  */
 void* sender_thread(void* arg) {
     (void)arg;
@@ -887,8 +971,14 @@ void* sender_thread(void* arg) {
 	bool should_send = false;
 	int interval = 0;
 
-    while (!terminate) {
+    while (!atomic_load(&terminate)) {
         pthread_mutex_lock(&sensor_mutex);
+
+        // A shutdown requested before we got the lock must not be slept through.
+        if (atomic_load(&terminate)) {
+            pthread_mutex_unlock(&sensor_mutex);
+            break;
+        }
 
 		// Determine if we should wait for a specific time or indefinitely
         if (sensor_one != NULL && sensor_one->mode == SMODE_RUN) {
@@ -905,7 +995,7 @@ void* sender_thread(void* arg) {
             pthread_cond_wait(&sensor_cond, &sensor_mutex);
         }
 
-        if (terminate) {
+        if (atomic_load(&terminate)) {
             pthread_mutex_unlock(&sensor_mutex);
             break;
         }
@@ -939,28 +1029,22 @@ void* sender_thread(void* arg) {
     return NULL;
 }
 
-/*
- * Name:         Main
- * Purpose:      Main funstion, which opens up serial port, and creates a receiver and transmit threads to listen, and respond to commands
- *               over that serial port. Can take two arguments or no arguments. If changing the serial device name and baud rate, you must supply both.
- *               i.e. tmp_bp_listen <file_path> [serial_device] [baud_rate]
- *		 		 uses ternary statements to set either default values for SERIAL_PORT, and BAUD_RATE which are defined above.
- * 		 		 (condition) ? (value if true) : (value if false)
+/**
+ * @brief   Program entry point: opens the data file and serial port, starts the threads and waits for a signal.
  *
- * Arguments:    file_path: The location of the file we want to read from, line by line.
- *               device: the string representing the file descriptor of the serial port which should
- * 				 match the pattern ^/dev/tty(S|USB)[0-9]+$. This is tested with function is_valid_tty()
- *				 baud: the string value representing the proposed baud rate, this string is sent to get_baud_rate() which returns a speed_t value.
+ * @param[in] argc  Argument count; at least 2.
+ * @param[in] argv  `argv[1]` data file path (required).
+ *                  `argv[2]` serial device, must match `^/dev/tty(S|USB|ACM|V|v|pts/)[0-9]+$`
+ *                  (checked by is_valid_tty()); default #SERIAL_PORT.
+ *                  `argv[3]` baud rate, converted by get_baud_rate(); default #BAUD_RATE.
+ *                  `argv[4]` `RS422` or `RS485`, converted by get_mode(); default RS-485.
  *
- * Output:       Prints to stderr the appropriate error messages if encountered.
- * Modifies:     None.
- * Returns:      Returns an int 0 representing success once the program closes the fd, and joins the threads, or 1 if unable to open the serial port.
- * Assumptions:  device is a valid char * pointer and the line contains
- *               characters other than white space, and points to an FD.
- *		 		 The int provided by arguments is a valid baud rate, although B9600 is set on any errors.
+ * @return  0 after a clean shutdown, 1 on a missing argument or any start-up failure.
+ *          Every exit goes through cleanup_and_exit().
  *
- * Bugs:         None known.
- * Notes:
+ * @note    An invalid `argv[2]` silently falls back to #SERIAL_PORT. Signals are blocked before the
+ *          threads are created so only the signal thread receives them. pthread_create() returns its
+ *          error code rather than setting errno, so the code is what is reported.
  */
 int main(int argc, char *argv[]) {
 
@@ -994,7 +1078,7 @@ int main(int argc, char *argv[]) {
         safe_console_error("Failed to initialize sensor_one\n");
 	  	cleanup_and_exit(1);
     }
-    // define a signal handler, to capture kill signals and instead set our volatile bool 'terminate' to true,
+    // define a signal handler, to capture kill signals and instead set our atomic_bool 'terminate' to true,
     // allowing our c program, to close its loop, join threads, and close our serial device.
 	sigset_t block_set;
 	sigemptyset(&block_set);
@@ -1013,22 +1097,24 @@ int main(int argc, char *argv[]) {
     pthread_condattr_destroy(&attr);
 
 	// create the signal thread
-	if (pthread_create(&sig_thread, NULL, signal_thread, NULL) != 0) {
-        safe_console_error("Failed to create signal thread: %s\n", strerror(errno));
-        terminate = 1;          // <- symmetrical, but not required
+	int rc = pthread_create(&sig_thread, NULL, signal_thread, NULL);
+	if (rc != 0) {
+        safe_console_error("Failed to create signal thread: %s\n", strerror(rc));
+        atomic_store(&terminate, true);          // <- symmetrical, but not required
 		cleanup_and_exit(1);
 	} else sig_thread_created = true;
 
-    if (pthread_create(&recv_thread, NULL, receiver_thread, NULL) != 0) {
-        safe_console_error("Failed to create receiver thread: %s\n", strerror(errno));
-        terminate = 1;          // <- needed becuase sig_thread is running.
+    rc = pthread_create(&recv_thread, NULL, receiver_thread, NULL);
+    if (rc != 0) {
+        safe_console_error("Failed to create receiver thread: %s\n", strerror(rc));
+        atomic_store(&terminate, true);          // <- needed becuase sig_thread is running.
 		cleanup_and_exit(1);
     } else recv_thread_created = true;
 
-    if (pthread_create(&send_thread, NULL, sender_thread, NULL) != 0) {
-        safe_console_error("Failed to create sender thread: %s\n", strerror(errno));
-        terminate = 1;          // <- needed because recv_thread is running
-        pthread_join(recv_thread, NULL);
+    rc = pthread_create(&send_thread, NULL, sender_thread, NULL);
+    if (rc != 0) {
+        safe_console_error("Failed to create sender thread: %s\n", strerror(rc));
+        atomic_store(&terminate, true);          // <- needed because recv_thread is running (cleanup_and_exit() joins it)
 		cleanup_and_exit(1);
     } else send_thread_created = true;
 

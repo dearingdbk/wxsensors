@@ -1,8 +1,18 @@
-/*
- * File:     ptb330_utils.c
- * Author:   Bruce Dearing
- * Date:     16/01/2026
- * Purpose:  Implementation of PTB330-specific logic.
+/**
+ * @file      ptb330_utils.c
+ * @author    Bruce Dearing
+ * @date      16/01/2026
+ * @version   1.1
+ * @brief     Implementation of Vaisala PTB330-specific logic: sensor setup, the FORM string
+ *            compiler, output formatting and pressure conversion.
+ *
+ * @par Mods
+ *   - 16/01/2026 1.0 Initial version.
+ *   - 18/12/2026 1.1 ptb330_is_ready_to_send() no longer multiplies the interval by the unit
+ *                    multiplier a second time and compares with nanosecond precision;
+ *                    get_scaled_pressure() takes a double; build_dynamic_output() no longer
+ *                    stops at an empty item and uses a re-entrant localtime; FORM variable
+ *                    names stop at `#`; init uses gmtime_r; Doxygen comments.
  */
 
 #include <stdio.h>
@@ -16,30 +26,36 @@
 // #define OUTPUT_STRING "\" \"  P1 \" \" P2 \" \" P3 \" \" ERR \" \" P \" \" P3H \\R \\N"
 // <space>P1<space>P2<space>P3<space>ERR<space>P<space>P3H\r \n
 
+/**
+ * @brief Default FORM string, used when the sensor starts.
+ * @details Prints `<STX>ADDR","P","P1","P2","P3","U","ERR","CSX` followed by CR LF.
+ */
 #define OUTPUT_STRING "\\002 ADDR\",\"P\",\"P1\",\"P2\",\"P3\",\"U\",\"ERR\",\"CSX\\R\\N" 
 // <STX>ADDR","P","P1","P2","P3","U","ERR","CSX\\R\\N 
+
+/** @brief The compiled FORM string, filled by parse_form_string() and read by build_dynamic_output(). */
 FormItem compiled_form[MAX_FORM_ITEMS];
+/** @brief Number of valid entries in #compiled_form. */
 int form_item_count = 0;
 
+/** @brief Field width set by the most recent `n.n` or `n` token while parse_form_string() is running. */
 int active_width = 0;
+/** @brief Precision set by the most recent `n.n` token while parse_form_string() is running. */
 int active_precision = 0;
 
-/*
- * Name:         init_ptb330_sensor
- * Purpose:      Allocates memory for a PTB330 sensor structure and initializes
- * 				 all members (serial, baud, modules, etc.) to default factory values.
- * Arguments:    ptr - A pointer to a pointer of type ptb330_sensor, used to
- * 				 return the address of the allocated memory.
+/**
+ * @brief   Allocates a PTB330 sensor structure and sets every member to its factory default.
  *
- * Output:       An allocated and populated ptb330_sensor structure.
- * Modifies:     Allocates memory on the heap and updates the provided pointer.
- * Returns:      0 on success, -1 if memory allocation fails.
- * Assumptions:  The provided ptr is a valid address of a pointer.
+ * @param[out] ptr  Receives the address of the allocated structure.
  *
- * Bugs:         None known.
- * Notes:        Uses CLOCK_MONOTONIC for thread timing and UTC (gmtime) for
- * 				 the initial date string.
- *				 Must be freed by the caller.
+ * @return  0 on success, -1 if memory allocation fails.
+ *
+ * @pre     @p ptr is the address of a pointer variable.
+ * @post    On success `*ptr` points to a populated structure that the caller must free().
+ *          The default FORM string is compiled into #compiled_form.
+ *
+ * @note    Defaults: 4800 baud N 8 1, mode STOP, hPa, 1 s interval, address 0, echo off.
+ *          Uses CLOCK_MONOTONIC for thread timing and UTC (gmtime_r) for the start date.
  */
 int init_ptb330_sensor(ptb330_sensor **ptr) {
     *ptr = calloc(1, sizeof(ptb330_sensor));
@@ -91,26 +107,26 @@ int init_ptb330_sensor(ptb330_sensor **ptr) {
 	s->initialized = true;
 	clock_gettime(CLOCK_MONOTONIC, &s->last_send_time);
 	time_t now = time(NULL);
-	strftime(s->date_string, sizeof(s->date_string), "%Y-%m-%d", gmtime(&now));
+	struct tm now_tm;
+	gmtime_r(&now, &now_tm);
+	strftime(s->date_string, sizeof(s->date_string), "%Y-%m-%d", &now_tm);
     return 0;
 }
 
-/*
- * Name:         ptb330_is_ready_to_send
- * Purpose:      Determines if the required time interval has elapsed since the
- * 				 last data transmission based on the sensor's configuration.
- * Arguments:    sensor - Pointer to the ptb330_sensor structure containing
- * 				 mode and timing data.
+/**
+ * @brief   Determines whether the sender thread should transmit a continuous message now.
  *
- * Output:       None.
- * Modifies:     None.
- * Returns:      true if the sensor is in RUN mode and the interval has passed;
- * 				 false otherwise.
- * Assumptions:  sensor->last_send_time was initialized with CLOCK_MONOTONIC.
+ * @param[in] sensor  Sensor structure holding the mode, interval and last send time.
  *
- * Bugs:         None known.
- * Notes:        Uses CLOCK_MONOTONIC to ensure timing remains consistent even
- * 				 if the system real-time clock is adjusted.
+ * @return  true if the sensor is in #SMODE_RUN and at least `intv_data.interval` seconds
+ *          have passed since `last_send_time`; false otherwise or if @p sensor is NULL.
+ *
+ * @pre     `sensor->last_send_time` was set from CLOCK_MONOTONIC.
+ *
+ * @note    `intv_data.interval` is already in seconds (`INTV 5 min` stores 300), so the
+ *          unit multiplier is not applied again. The comparison uses nanoseconds so a
+ *          partial second cannot count as a whole one. The caller must hold the lock
+ *          that protects @p sensor.
  */
 bool ptb330_is_ready_to_send(ptb330_sensor *sensor) {
     if (!sensor || sensor->mode != SMODE_RUN) return false;
@@ -118,26 +134,21 @@ bool ptb330_is_ready_to_send(ptb330_sensor *sensor) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
 
-    long seconds = now.tv_sec - sensor->last_send_time.tv_sec;
-    if (seconds >= (long)(sensor->intv_data.interval * sensor->intv_data.multiplier)) return true;
+    // intv_data.interval is already stored in seconds, the multiplier is only used to display it.
+    long long elapsed_ns = (long long)(now.tv_sec - sensor->last_send_time.tv_sec) * NS_PER_SEC
+                         + (long long)(now.tv_nsec - sensor->last_send_time.tv_nsec);
+    if (elapsed_ns >= (long long)sensor->intv_data.interval * NS_PER_SEC) return true;
 
     return false;
 }
 
 
-/*
- * Name:         get_unit_str
- * Purpose:      Look up the string label associated with a specific pressure
- * 				 unit enumeration.
- * Arguments:    unit - The PTB330_Unit enum value to look up.
+/**
+ * @brief   Looks up the label for a pressure unit.
  *
- * Output:       None.
- * Modifies:     None.
- * Returns:      A constant string pointer to the unit label (e.g., "hPa", "psi").
- * Assumptions:  unit_table is globally defined and populated with UnitConversion mappings.
+ * @param[in] unit  The unit to look up.
  *
- * Bugs:         None known.
- * Notes:        If the unit is not found in the table, it defaults to returning "hPa".
+ * @return  A constant string such as "hPa" or "psi"; "hPa" if @p unit is not in #unit_table.
  */
 const char* get_unit_str(PTB330_Unit unit) {
     for (int i = 0; i < (int)(sizeof(unit_table)/sizeof(UnitConversion)); i++) {
@@ -146,44 +157,42 @@ const char* get_unit_str(PTB330_Unit unit) {
     return "hPa";
 }
 
-/*
- * Name:         get_scaled_pressure
- * Purpose:      Converts pressure from hPa to the specified unit.
- * Arguments:    hpa_val - Pressure value in hectopascals (hPa)
- *               unit    - Target unit for conversion
+/**
+ * @brief   Converts a pressure from hPa to the given unit.
  *
- * Output:       None.
- * Modifies:     None.
- * Returns:      Converted pressure value, or original hPa if unit not found.
- * Assumptions:  unit_table is properly initialized with valid multipliers.
+ * @param[in] hpa_val  Pressure in hectopascals. A double, so no precision is lost before scaling.
+ * @param[in] unit     Target unit.
  *
- * Notes:        Looks up conversion multiplier in unit_table.
- *               Returns original value if unit not found (should not happen).
+ * @return  The converted value, or @p hpa_val unchanged if @p unit is not in #unit_table.
  */
-double get_scaled_pressure(float hpa_val, PTB330_Unit unit) {
+double get_scaled_pressure(double hpa_val, PTB330_Unit unit) {
     for (int i = 0; i < (int)(sizeof(unit_table)/sizeof(UnitConversion)); i++) {
-        if (unit_table[i].unit == unit) return (double)hpa_val * unit_table[i].multiplier;
+        if (unit_table[i].unit == unit) return hpa_val * unit_table[i].multiplier;
     }
-    return (double)hpa_val;
+    return hpa_val;
 }
 
 
-/*
- * Name:         parse_form_string
- * Purpose:      Parses a PTB330 format string into a compiled array of items,
- * 				 identifying literals, escape sequences, and sensor variables.
- * Arguments:    input - The raw format string to be parsed (e.g., "P1 .3 P2 \R \N").
+/**
+ * @brief   Compiles a PTB330 FORM string into #compiled_form.
  *
- * Output:       Populates the global compiled_form array and form_item_count.
- * Modifies:     Updates form_item_count, active_width, active_precision,
- * 				 and the compiled_form array.
- * Returns:      None.
- * Assumptions:  The input string follows Vaisala PTB330 format syntax.
+ * @param[in] input  The format string, e.g. `"P=" 6.2 P1 " " U \R\N`.
  *
- * Bugs:         None known.
- * Notes:        Handles width/precision rules, quoted literals, and backslash
- * 				 escapes (\R, \N, \T, or decimal codes). Limits items to
- * 				 MAX_FORM_ITEMS - 1 (49) to ensure array bounds 0-49.
+ * @details Recognised items:
+ *          - `n` or `n.m`: sets the field width (and precision) for the variables that follow.
+ *          - `"text"`: a literal, stored in upper case; at most 29 characters.
+ *          - `\R`, `\N`, `\T` (or `#R`, `#N`, `#T`): CR, LF, tab; `\RN` gives CR LF in one item.
+ *          - `\nnn` or `#nnn`: the byte with that decimal value.
+ *          - `U` or `Un`: the unit label, optionally padded to `n` characters.
+ *          - Variables: P, P1, P2, P3, P3H, ERR, DP12, DP13, DP23, HCP, QFE, QNH, TP1, TP2, TP3,
+ *            A3H, CS2, CS4, CSX, SN, PSTAB, ADDR, DATE, TIME. Unknown names are skipped.
+ *
+ * @post    #compiled_form and #form_item_count are replaced; #active_width and
+ *          #active_precision are reset first so settings from an earlier call do not carry over.
+ *
+ * @note    Holds at most #MAX_FORM_ITEMS items (array indexes 0 to 49). A variable name ends at
+ *          white space, a quote, a backslash or `#`. Not thread safe: the caller must hold the
+ *          sensor lock because build_dynamic_output() reads the same array.
  */
 void parse_form_string(const char *input) {
     form_item_count = 0;
@@ -273,7 +282,7 @@ void parse_form_string(const char *input) {
             char var_name[10];
             int i = 0;
 			bool bad_cmd = false;
-            while (*p && !isspace(*p) && *p != '"' && *p != '\\' && i < 9) {
+            while (*p && !isspace(*p) && *p != '"' && *p != '\\' && *p != '#' && i < 9) {
                 var_name[i++] = toupper((unsigned char)*p++);
             }
             var_name[i] = '\0';
@@ -321,25 +330,24 @@ void parse_form_string(const char *input) {
 
 // This function is called every time a measurement is requested (e.g., every 1 second)
 
-/*
- * Name:         build_dynamic_output
- * Purpose:      Constructs a formatted output string based on the compiled
- * 				 representation of the PTB330 format string and the current sensor data.
- * Arguments:    p_msg      - Pointer to the ParsedMessage containing current measurements.
- * 				 output_buf - Destination buffer for the constructed string.
- * 				 buf_len    - Maximum size of the destination buffer.
+/**
+ * @brief   Builds the output string for one data record from the compiled FORM string.
  *
- * Output:       The final formatted string stored in output_buf.
- * Modifies:     Updates output_buf and moves internal pointer/remaining count
- * 				 tracking to ensure safe snprintf calls.
- * Returns:      None.
- * Assumptions:  form_item_count and compiled_form are populated; output_buf
- * 				 is large enough to hold the generated data.
+ * @param[in]  p_msg       The data record and the sensor settings to format it with.
+ * @param[out] output_buf  Receives the NUL-terminated result.
+ * @param[in]  buf_len     Size of @p output_buf in bytes.
  *
- * Bugs:         None known.
- * Notes:        Handles variables (P1, P2, etc.), unit conversions, checksums
- * 				 (CS2/CS4/CSX), and timestamp formatting. Uses *.*f for
- * 				 dynamic width and precision control.
+ * @details Walks #compiled_form and appends each item. Variables use `%*.*f` with the
+ *          width and precision from the FORM string, or `%.2f` when no width was given.
+ *          Pressures are converted to the selected unit. The checksum variables (CS2, CS4,
+ *          CSX) cover everything written to the buffer so far, including a leading STX.
+ *
+ * @pre     #compiled_form and #form_item_count are populated and @p output_buf holds at least
+ *          @p buf_len bytes.
+ *
+ * @note    Stops early, leaving a truncated but terminated string, if the buffer fills.
+ *          An item that prints nothing (an empty literal, for example) does not stop the output.
+ *          The caller must hold the lock that protects the FORM settings.
  */
 void build_dynamic_output(ParsedMessage *p_msg, char *output_buf, size_t buf_len) {
     char *ptr = output_buf;
@@ -347,7 +355,8 @@ void build_dynamic_output(ParsedMessage *p_msg, char *output_buf, size_t buf_len
     output_buf[0] = '\0';    // Terminate the string at the first char.
 
 	time_t t = time(NULL);
-	struct tm *tm_info = localtime(&t);
+	struct tm tm_buf;
+	struct tm *tm_info = localtime_r(&t, &tm_buf); // Re-entrant: handle_command() also asks for the time.
 
 
     for (int i = 0; i < form_item_count; i++) {
@@ -423,7 +432,7 @@ void build_dynamic_output(ParsedMessage *p_msg, char *output_buf, size_t buf_len
                 // Fetch the CURRENT 3-hour pressure trend
                 written = snprintf(ptr, remaining, "%+.2f", p_msg->trend);
                 break;
-			case FORM_VAR_UNIT:
+			case FORM_VAR_UNIT: {
 				const char *unit_str = get_unit_str(p_msg->units); // e.g., "hPa"
     			int w = compiled_form[i].width;
 
@@ -439,6 +448,7 @@ void build_dynamic_output(ParsedMessage *p_msg, char *output_buf, size_t buf_len
         			written = snprintf(ptr, remaining, "%s", unit_str);
     			}
 				break;
+			}
 			case FORM_VAR_DATE: {
     			// Format: 2026-02-09
     			written = snprintf(ptr, remaining, "%04d-%02d-%02d",
@@ -621,29 +631,26 @@ void build_dynamic_output(ParsedMessage *p_msg, char *output_buf, size_t buf_len
 			}
         }
         // Move the pointer forward so the next item appends to the end
-        if (written > 0 && (size_t)written < remaining) {
+        if (written >= 0 && (size_t)written < remaining) { // 0 is fine: an empty literal or empty field adds nothing.
             ptr += written;
             remaining -= written;
         } else break; // Buffer is full, break out of our loop here.
     }
 }
 
-/*
- * Name:         calculate_sea_level_pressure
- * Purpose:      Calculates the barometric pressure at sea level (QNH/QFE) based
- * 				 on station pressure, elevation, and current temperature.
- * Arguments:    station_p   - The current pressure measured at the station.
- * 				 elevation_m - The elevation of the station in meters.
- * 				 temp_c      - The current ambient temperature in Celsius.
+/**
+ * @brief   Calculates sea level pressure from station pressure, elevation and temperature.
  *
- * Output:       None.
- * Modifies:     None.
- * Returns:      The calculated sea level pressure in the same units as station_p.
- * Assumptions:  Uses the standard hypsometric formula with a constant lapse rate.
+ * @param[in] station_p    Pressure measured at the station.
+ * @param[in] elevation_m  Station elevation in metres.
+ * @param[in] temp_c       Ambient temperature in degrees C.
  *
- * Bugs:         None known.
- * Notes:        Uses a standard lapse rate of 0.0065 K/m and the barometric
- * 				 formula: $P_0 = P_s / (1 - \frac{L \cdot h}{T_s + L \cdot h})^{(g / (R \cdot L))}$
+ * @return  Sea level pressure in the same units as @p station_p.
+ *
+ * @details Uses the hypsometric formula with a lapse rate of 0.0065 K/m:
+ *          `P0 = Ps / (1 - L*h / (Ts + L*h)) ^ (g / (R*L))`.
+ *
+ * @note    Not currently called and not declared in ptb330_utils.h.
  */
 double calculate_sea_level_pressure(double station_p, double elevation_m, double temp_c) {
     double temp_k = temp_c + 273.15;
@@ -661,21 +668,17 @@ double calculate_sea_level_pressure(double station_p, double elevation_m, double
 }
 
 
-/*
- * Name:         get_hcp_pressure
- * Purpose:      Calculates Height Corrected Pressure (HCP) using the
- * 				 International Standard Atmosphere (ISA) model.
- * Arguments:    station_p  - The current pressure measured at the station.
- * 				 altitude_m - The elevation difference from sea level in meters.
+/**
+ * @brief   Calculates Height Corrected Pressure (HCP) using the International Standard Atmosphere model.
  *
- * Output:       None.
- * Modifies:     None.
- * Returns:      The pressure corrected to sea level based on ISA constants.
- * Assumptions:  Assumes a standard sea-level temperature of 288.15K (15°C).
+ * @param[in] station_p   Pressure measured at the station.
+ * @param[in] altitude_m  Elevation difference in metres.
  *
- * Bugs:         None known.
- * Notes:        Uses the formula: $$P_0 = \frac{P_s}{(1 - \frac{L \cdot h}{T_0})^{\frac{g}{R \cdot L}}}$$
- * 				 If altitude_m is 0.0, the function returns station_p directly.
+ * @return  The corrected pressure in the same units as @p station_p; @p station_p unchanged if
+ *          @p altitude_m is 0.
+ *
+ * @details Uses `P0 = Ps / (1 - L*h / T0) ^ (g / (R*L))` with T0 = 288.15 K (15 degrees C),
+ *          L = 0.0065 K/m, g = 9.80665 m/s2 and R = 287.05 J/(kg K).
  */
 double get_hcp_pressure(double station_p, double altitude_m) {
     // Standard atmosphere constants
