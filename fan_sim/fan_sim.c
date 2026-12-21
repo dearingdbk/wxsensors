@@ -1,48 +1,49 @@
 /**
- * @file        fan_rpm_sim.c
- * @author:     Bruce Dearing
- * Date:        24/07/2026
- * Version:     1.0
- * Purpose:     Simulates a PC-style fan tachometer signal using a Raspberry Pi 5.
- * 				The program emulates the open-collector tach pulses of a physical
- * 				fan by generating momentary active pulses on a GPIO pin, driving
- * 				an NPN transistor that sinks the tach line (same shield topology
- * 				used for the CS700H reed-switch emulation).
+ * @file        fan_sim.c
+ * @author      Bruce Dearing
+ * @date        21/12/2026
+ * @version     1.1
+ * @brief       Simulates a PC-style fan tachometer signal using a Raspberry Pi 5.
  *
- * Logic:       Uses a dual-thread architecture:
- * 				- Sender Thread: Executes GPIO toggling using libgpiod, utilizing
- * 				nanosecond-base absolute timing to prevent clock drift. Pulse
- * 				rate is derived from the current simulated RPM.
- * 				- Input Thread: Puts the terminal into raw mode and polls stdin
- * 				for Up/Down arrow key presses, adjusting RPM within
- * 				[MIN_RPM, max_rpm] and re-drawing a single, in-place status line.
+ * The program emulates the open-collector tach pulses of a physical fan by generating momentary active pulses on a
+ * GPIO pin, driving an NPN transistor that sinks the tach line (same shield topology used for the CS700H reed-switch
+ * emulation).
  *
- * Hardware:    Raspberry Pi 5 (using /dev/gpiochip4)
- * 				Default BCM Pin: 27 (Physical Pin 13)
+ * @par Threads
+ *      - Sender thread: toggles the GPIO using libgpiod with nanosecond absolute timing to prevent clock drift. The
+ *        pulse rate is derived from the current simulated RPM.
+ *      - Input thread: puts the terminal into raw mode and polls stdin for Up/Down arrow keys, adjusting the RPM within
+ *        [MIN_RPM, max_rpm] and redrawing a single, in-place status line.
+ *      - Signal thread: waits for SIGINT, SIGTERM or SIGQUIT and starts an orderly shutdown.
  *
- * Wiring:      GPIO_OUT_PIN (BCM 27) ───┐
- * 					 │                [NPN transistor]
- * 					GND ─────────────────────┘
- * 				GPIO drives the transistor base; the collector sinks the
- * 				tach line low for the pulse duration, mimicking an
- * 				open-collector fan tach pulse (active = pulse present).
+ * @par Hardware
+ *      Raspberry Pi 5. The GPIO chip is given on the command line (/dev/gpiochip4 up to Sep 2026, /dev/gpiochip15 since,
+ *      see GPIO_CHIP). Default BCM pin 27 (physical pin 13).
  *
- * Fan Specs:
- * 				- Pulses per revolution: 2 (typical 3/4-wire PC fan tach; PULSES_PER_REV).
- * 				- Pulse Width: 200 us (must stay well under the pulse period at max RPM).
- * 				- Timing: Nanosecond precision via CLOCK_MONOTONIC.
- * 				- Starting RPM: 3000. Adjustable in RPM_STEP increments between
- * 				MIN_RPM and max_rpm (default MAX_RPM_DEFAULT, overridable via argv).
+ * @par Wiring
+ *      GPIO_PIN (BCM 27) drives the base of an NPN transistor (ULN2803A channel); the collector sinks the tach line low
+ *      for the pulse duration, mimicking an open-collector fan tach pulse (active = pulse present).
  *
- * Usage:       ./fan_rpm_sim [gpio_chip> [gpio_pin] [max_rpm]
- * 				Example: ./fan_rpm_sim /dev/gpiochip4 17 6000
- * 				Controls: Up arrow = +RPM_STEP, Down arrow = -RPM_STEP, Ctrl+C = quit.
+ * @par Fan specs
+ *      - Pulses per revolution: 2 (typical 3/4-wire PC fan tach, PULSES_PER_REV).
+ *      - Pulse width: 200 us (must stay well under the pulse period at max RPM).
+ *      - Timing: nanosecond precision via CLOCK_MONOTONIC.
+ *      - Starting RPM: 3000. Adjustable in RPM_STEP increments between MIN_RPM and max_rpm (default MAX_RPM_DEFAULT,
+ *        set by the third argument).
  *
- * Build:       Requires libgpiod and pthread. (Handled by the supplied make file.)
- * 				gcc -o fan_rpm_sim fan_rpm_sim.c -lgpiod -lpthread
+ * @par Usage
+ *      ./fan_sim \<gpio_chip\> [gpio_pin] [max_rpm] @n
+ *      Example: ./fan_sim /dev/gpiochip15 17 6000 @n
+ *      Controls: Up arrow = +RPM_STEP, Down arrow = -RPM_STEP, Ctrl+C = quit.
  *
- * Mods:
+ * @par Build
+ *      Requires libgpiod and pthread (handled by the supplied makefile). @n
+ *      gcc -o fan_sim fan_sim.c ../common/console_utils.c -I../include -lgpiod -lpthread
  *
+ * @par Modification history
+ *      - 21/12/2026: terminate is now an atomic_bool; the libgpiod v2 settings and line config were freed twice on exit;
+ *        the signal thread was joined twice on exit; the pin and max RPM arguments are checked (atoi() turned text into 0);
+ *        pthread_create() errors are reported from the return code; usage and file name corrected; Doxygen comments.
  */
 
 #include <stdio.h>
@@ -56,85 +57,79 @@
 #include <termios.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <time.h>
 #include <ctype.h>
 #include <poll.h>
 #include <gpiod.h>
 #include "console_utils.h"
 
-#define GPIO_CHIP           "/dev/gpiochip15"  // Pi 4 and earlier gpiochip0, Pi 5 gpiochip4, until Sep 2026, now uses gpiochip15.
-#define GPIO_PIN            27                 // BCM pin 27, physical pin 13
+#define GPIO_CHIP           "/dev/gpiochip15"  ///< Documented default chip (Pi 4 and earlier gpiochip0, Pi 5 gpiochip4 until Sep 2026, now gpiochip15). Not used: the chip is a required argument.
+#define GPIO_PIN            27                 ///< Default BCM pin 27, physical pin 13.
 
-#define PULSES_PER_REV      2                  // Typical 3/4-wire PC fan tach output
-#define PULSE_WIDTH_NS      200000LL           // 200us active pulse width
+#define PULSES_PER_REV      2                  ///< Typical 3/4-wire PC fan tach output.
+#define PULSE_WIDTH_NS      200000LL           ///< Active pulse width, 200 us.
 
-#define DEFAULT_RPM         3000               // Starting RPM
-#define MIN_RPM             0                  // Floor - 0 means "stalled" (no pulses)
-#define MAX_RPM_DEFAULT     6000               // Upper limit unless overridden via argv[3]
-#define RPM_STEP            100                // RPM change per arrow keypress
+#define DEFAULT_RPM         3000               ///< Starting RPM.
+#define MIN_RPM             0                  ///< Floor, 0 means "stalled" (no pulses).
+#define MAX_RPM_DEFAULT     6000               ///< Upper limit unless overridden via argv[3].
+#define RPM_STEP            100                ///< RPM change per arrow keypress.
 
-#define NS_PER_SEC          1000000000LL
-#define INPUT_POLL_MS        150               // How often input_thread rechecks 'terminate'
-#define ESC_SEQ_TIMEOUT_MS    50               // Wait for the rest of an escape sequence
+#define NS_PER_SEC          1000000000LL       ///< Nanoseconds in a second.
+#define INPUT_POLL_MS        150               ///< How often input_thread rechecks terminate, in milliseconds.
+#define ESC_SEQ_TIMEOUT_MS    50               ///< Wait for the rest of an escape sequence, in milliseconds.
 
-#define DEBUG_MODE // Comment this line out to disable all debug prints
+#define DEBUG_MODE ///< Comment this line out to disable all debug prints.
 
+/// @cond INTERNAL
 #ifdef DEBUG_MODE
     #define DEBUG_PRINT(fmt, ...) printf("DEBUG: " fmt, ##__VA_ARGS__)
 #else
     #define DEBUG_PRINT(fmt, ...) // Becomes empty space during compilation
 #endif
+/// @endcond
 
 
-// Global GPIO handles
-struct gpiod_chip *chip = NULL;
+struct gpiod_chip *chip = NULL;  ///< Open GPIO chip.
 #ifdef GPIOD_V2
-    struct gpiod_line_settings *settings = NULL;
-    struct gpiod_line_config   *line_cfg = NULL;
-    struct gpiod_line_request  *request  = NULL;
+    struct gpiod_line_settings *settings = NULL;  ///< libgpiod v2 line settings, freed once the line is requested.
+    struct gpiod_line_config   *line_cfg = NULL;  ///< libgpiod v2 line config, freed once the line is requested.
+    struct gpiod_line_request  *request  = NULL;  ///< libgpiod v2 line request, used to set the pin.
 #else
-    struct gpiod_line *gpio_line = NULL;  // v1 uses a single gpio_line handle
+    struct gpiod_line *gpio_line = NULL;  ///< libgpiod v1 uses a single gpio_line handle.
 #endif
-unsigned int offset = GPIO_PIN;
-int req_ret;
+unsigned int offset = GPIO_PIN;  ///< BCM pin driven.
+int req_ret;                     ///< Return value of the libgpiod line requests.
 
-// Shared state
-volatile sig_atomic_t terminate = 0;
+/// Set to true to ask every thread to finish. Written by the signal thread and cleanup_and_exit().
+atomic_bool terminate = false;
 
-const char *program_name = "unknown";
+const char *program_name = "unknown";  ///< argv[0], used in console messages.
 
-// RPM / timing state
-int current_rpm = DEFAULT_RPM;      // Only ever written by input_thread
-int max_rpm = MAX_RPM_DEFAULT;      // Set once in main() before threads start
-volatile long long shared_interval_ns = 0; // ns between pulses, 0 == stalled/no pulses
+int current_rpm = DEFAULT_RPM;      ///< Current simulated RPM. Only ever written by input_thread.
+int max_rpm = MAX_RPM_DEFAULT;      ///< Upper RPM limit. Set once in main() before threads start.
+volatile long long shared_interval_ns = 0; ///< Nanoseconds between pulses, 0 == stalled/no pulses. Guarded by data_mutex.
 
-// Terminal state
-static struct termios orig_termios;
-static bool termios_saved = false;
+static struct termios orig_termios;      ///< Terminal settings to restore on exit.
+static bool termios_saved = false;       ///< orig_termios holds valid settings.
 
-// Synchronization primitives
-pthread_mutex_t data_mutex = PTHREAD_MUTEX_INITIALIZER;        // Protects shared_interval_ns
-static pthread_mutex_t pulse_sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t  pulse_sleep_cond;  // Initialized in main() against CLOCK_MONOTONIC
+pthread_mutex_t data_mutex = PTHREAD_MUTEX_INITIALIZER;                    ///< Protects shared_interval_ns.
+static pthread_mutex_t pulse_sleep_mutex = PTHREAD_MUTEX_INITIALIZER;      ///< Pairs with pulse_sleep_cond.
+static pthread_cond_t  pulse_sleep_cond;  ///< Wakes the sender early. Initialised in main() against CLOCK_MONOTONIC.
 
-// Global pointers to threads
-pthread_t input_thread_id, send_thread, sig_thread;
+pthread_t input_thread_id; ///< Input thread.
+pthread_t send_thread;     ///< Sender thread.
+pthread_t sig_thread;      ///< Signal thread.
 
-bool input_thread_created = false;
-bool send_thread_created = false;
-bool sig_thread_created = false;
-bool pulse_cond_init = false;
+bool input_thread_created = false; ///< input_thread_id needs joining.
+bool send_thread_created = false;  ///< send_thread needs joining.
+bool sig_thread_created = false;   ///< sig_thread needs joining.
+bool pulse_cond_init = false;      ///< pulse_sleep_cond has been initialised.
 
-/*
- * Name:         restore_terminal
- * Purpose:      Restores the terminal to its original (pre-raw-mode) settings.
- * Arguments:    None.
- * Output:       None.
- * Modifies:     STDIN termios settings.
- * Returns:      None.
- * Assumptions:  orig_termios was populated by enable_raw_mode() before this is called.
- * Bugs:         None known.
- * Notes:
+/**
+ * @brief Restores the terminal to its original (pre-raw-mode) settings.
+ *
+ * Does nothing if raw mode was never enabled.
  */
 void restore_terminal(void) {
     if (termios_saved) {
@@ -143,22 +138,19 @@ void restore_terminal(void) {
     }
 }
 
-/*
- * Name:         cleanup_and_exit
- * Purpose:      helper function to cleanup GPIO resources, threads, and the terminal.
- * Arguments:    exit_code, the exit code to send on close.
- * Output:       None.
- * Modifies:     Frees GPIO handles, joins threads, restores terminal state.
- * Returns:      None.
- * Assumptions:
- * Bugs:         None known.
- * Notes:
+/**
+ * @brief Stops the threads, releases the GPIO and the terminal, and exits the program.
+ *
+ * Sets @ref terminate, wakes the sender thread, joins the threads that were created, releases the GPIO line and chip,
+ * restores the terminal, and calls exit().
+ *
+ * @param[in] exit_code Exit status passed to exit().
+ * @note Safe to call from main() at any point during start-up; only the resources already created are released.
  */
 void cleanup_and_exit(int exit_code) {
-    terminate = 1;
-
-    // Wake sender
+    // Wake sender. terminate is set under the mutex so the sender cannot miss it.
     pthread_mutex_lock(&pulse_sleep_mutex);
+    atomic_store(&terminate, true);
     if (pulse_cond_init) pthread_cond_broadcast(&pulse_sleep_cond);
     pthread_mutex_unlock(&pulse_sleep_mutex);
 
@@ -213,22 +205,21 @@ void cleanup_and_exit(int exit_code) {
 
 // ---------------- Helpers ----------------
 
-/*
- * Name:        sleep_ns
- * Purpose:     Sleep for a given number of nanoseconds using nanosleep.
- * Arguments:   ns: nanoseconds to sleep.
+/**
+ * @brief Sleeps for a number of nanoseconds using nanosleep().
+ *
+ * @param[in] ns Nanoseconds to sleep, less than one second.
  */
 static void sleep_ns(long long ns) {
     struct timespec ts = {.tv_nsec = ns};
     nanosleep(&ts, NULL);
 }
 
-/*
- * Name:        simulate_pulse
- * Purpose:     Drives the output pin high for PULSE_WIDTH_NS turning on the ULN2803A channel.
- *              Its open collector output pulls the CR1000Xe P terminal low, then returns
- *              low — simulating one fan tach pulse via the ULN2803A sinking the tach line.
- * Arguments:   None.
+/**
+ * @brief Sends one fan tach pulse.
+ *
+ * Drives the output pin active for PULSE_WIDTH_NS, turning on the ULN2803A channel so its open collector output pulls
+ * the CR1000X tach input low, then returns the pin inactive.
  */
 static void simulate_pulse(void) {
 #ifdef GPIOD_V2
@@ -242,17 +233,11 @@ static void simulate_pulse(void) {
 #endif
 }
 
-/*
- * Name:         compute_interval_ns
- * Purpose:      Converts a target RPM into the nanosecond interval between
- *               tach pulses, given PULSES_PER_REV.
- * Arguments:    rpm: target RPM (0 == stalled).
- * Output:       None.
- * Modifies:     None.
- * Returns:      Interval in nanoseconds, or 0 if rpm <= 0 (no pulses).
- * Assumptions:  rpm is non-negative.
- * Bugs:         None known.
- * Notes:
+/**
+ * @brief Converts an RPM into the nanoseconds between tach pulses, using PULSES_PER_REV.
+ *
+ * @param[in] rpm Target RPM, 0 or less means stalled.
+ * @return The interval in nanoseconds, or 0 if rpm is 0 or less (no pulses).
  */
 static long long compute_interval_ns(int rpm) {
     if (rpm <= 0) return 0;
@@ -260,18 +245,12 @@ static long long compute_interval_ns(int rpm) {
     return (long long)(NS_PER_SEC / pulses_per_sec);
 }
 
-/*
- * Name:         print_rpm
- * Purpose:      Redraws the single-line RPM status display in place, without
- *               emitting a newline, so repeated calls overwrite the same line.
- * Arguments:    rpm: the RPM value to display.
- * Output:       Writes to stdout.
- * Modifies:     Cursor position on the current terminal line.
- * Returns:      None.
- * Assumptions:  Called from a terminal that supports \r and the ANSI
- *               "erase to end of line" sequence (ESC[K).
- * Bugs:         None known.
- * Notes:
+/**
+ * @brief Redraws the one line RPM status display in place, without a newline.
+ *
+ * Uses a carriage return and the ANSI erase-to-end-of-line sequence, so the terminal must support them.
+ *
+ * @param[in] rpm The RPM to display.
  */
 static void print_rpm(int rpm) {
     printf("\r\033[KFan RPM: %d  (Up/Down to adjust, range %d-%d, Ctrl+C to quit)",
@@ -282,7 +261,15 @@ static void print_rpm(int rpm) {
 
 // ---------------- Threads ----------------
 
-// Dedicated signal handling thread — mirrors cs700h.c's approach
+/**
+ * @brief Waits for SIGINT, SIGTERM or SIGQUIT and starts an orderly shutdown.
+ *
+ * Sets @ref terminate and wakes the sender thread so every thread can leave its loop and be joined.
+ *
+ * @param[in] arg Unused.
+ * @return NULL.
+ * @note The signals are blocked in main() before any thread is created, so sigwait() receives them.
+ */
 void* signal_thread(void* arg) {
     (void)arg;
     int sig;
@@ -294,36 +281,29 @@ void* signal_thread(void* arg) {
 
     sigwait(&wait_set, &sig);     // Blocks until a signal arrives
 
-    terminate = 1;
-
     pthread_mutex_lock(&pulse_sleep_mutex);
+    atomic_store(&terminate, true);
     pthread_cond_broadcast(&pulse_sleep_cond);
     pthread_mutex_unlock(&pulse_sleep_mutex);
 
     return NULL;
 }
 
-/*
- * Name:         sender_thread
- * Purpose:      Emits fan tach pulses on the GPIO pin at the interval set by
- *               shared_interval_ns, using absolute CLOCK_MONOTONIC timing so
- *               the rate holds steady even as pulse handling jitters slightly.
- *               When shared_interval_ns == 0 (RPM at floor), it idles until
- *               signaled by the input thread.
- * Arguments:    arg: thread arguments (unused).
- * Output:       None.
- * Modifies:     GPIO pin state.
- * Returns:      NULL.
- * Assumptions:  None.
- * Bugs:         None known.
- * Notes:
+/**
+ * @brief Emits fan tach pulses at the interval set by shared_interval_ns.
+ *
+ * Uses absolute CLOCK_MONOTONIC timing so the rate holds steady even as pulse handling jitters. When the interval is 0
+ * (RPM at the floor) the thread sleeps until the input thread changes the RPM.
+ *
+ * @param[in] arg Unused.
+ * @return NULL when @ref terminate is set.
  */
 void* sender_thread(void* arg) {
     (void)arg;
     struct timespec next_pulse;
     clock_gettime(CLOCK_MONOTONIC, &next_pulse);
 
-    while (!terminate) {
+    while (!atomic_load(&terminate)) {
         long long current_interval_ns;
 
         pthread_mutex_lock(&data_mutex);
@@ -338,7 +318,7 @@ void* sender_thread(void* arg) {
             next_pulse.tv_nsec = (long)(next_ns % NS_PER_SEC);
 
             pthread_mutex_lock(&pulse_sleep_mutex);
-            if (!terminate) {
+            if (!atomic_load(&terminate)) {
                 // Wakes exactly at next_pulse, OR immediately if the input
                 // thread changes the RPM (broadcast), so a step-change takes
                 // effect on the very next pulse rather than after a stale wait.
@@ -348,7 +328,7 @@ void* sender_thread(void* arg) {
         } else {
             // Stalled: wait for the input thread to bring RPM above 0
             pthread_mutex_lock(&pulse_sleep_mutex);
-            if (!terminate) pthread_cond_wait(&pulse_sleep_cond, &pulse_sleep_mutex);
+            if (!atomic_load(&terminate)) pthread_cond_wait(&pulse_sleep_cond, &pulse_sleep_mutex);
             pthread_mutex_unlock(&pulse_sleep_mutex);
             // Reset reference clock so we don't burst out stale pulses
             clock_gettime(CLOCK_MONOTONIC, &next_pulse);
@@ -357,21 +337,21 @@ void* sender_thread(void* arg) {
     return NULL;
 }
 
-typedef enum { KEY_NONE, KEY_UP, KEY_DOWN, KEY_OTHER } arrow_key_t;
+/// A decoded key press.
+typedef enum {
+    KEY_NONE,   ///< Nothing usable was read.
+    KEY_UP,     ///< Up arrow.
+    KEY_DOWN,   ///< Down arrow.
+    KEY_OTHER   ///< Any other key.
+} arrow_key_t;
 
-/*
- * Name:         read_key
- * Purpose:      Reads one key event from stdin, decoding the ESC '[' 'A'/'B'
- *               escape sequences used for the Up/Down arrow keys.
- * Arguments:    None.
- * Output:       None.
- * Modifies:     Consumes bytes from STDIN.
- * Returns:      KEY_UP, KEY_DOWN, KEY_OTHER, or KEY_NONE (nothing usable read).
- * Assumptions:  Called only after poll() reports STDIN is readable, and the
- *               terminal is in raw (non-canonical, non-echo) mode.
- * Bugs:         None known.
- * Notes:        A lone ESC (e.g. the user pressing Esc by itself) will time
- *               out waiting for '[' and is reported as KEY_OTHER.
+/**
+ * @brief Reads one key event from stdin, decoding the ESC [ A and ESC [ B arrow key sequences.
+ *
+ * Call only after poll() reports stdin is readable, with the terminal in raw mode. A lone Esc times out waiting for
+ * the rest of the sequence and is reported as KEY_OTHER.
+ *
+ * @return KEY_UP, KEY_DOWN, KEY_OTHER, or KEY_NONE if nothing usable was read.
  */
 static arrow_key_t read_key(void) {
     unsigned char c;
@@ -394,20 +374,15 @@ static arrow_key_t read_key(void) {
     return KEY_OTHER;
 }
 
-/*
- * Name:         input_thread
- * Purpose:      Polls stdin for Up/Down arrow keypresses, adjusts current_rpm
- *               within [MIN_RPM, max_rpm] by RPM_STEP, pushes the recalculated
- *               interval to the sender thread, and redraws the status line.
- * Arguments:    arg: thread arguments (unused).
- * Output:       Writes the status line to stdout via print_rpm().
- * Modifies:     current_rpm, shared_interval_ns.
- * Returns:      NULL.
- * Assumptions:  Terminal has already been put into raw mode by main().
- * Bugs:         None known.
- * Notes:        Uses a bounded poll() timeout (INPUT_POLL_MS) purely so the
- *               thread wakes up periodically to check 'terminate' and can be
- *               joined promptly on shutdown.
+/**
+ * @brief Reads the Up and Down arrow keys and adjusts the RPM.
+ *
+ * Each press changes current_rpm by RPM_STEP within MIN_RPM to max_rpm, passes the new interval to the sender thread,
+ * wakes it, and redraws the status line. poll() uses a short timeout (INPUT_POLL_MS) so the thread notices
+ * @ref terminate and can be joined promptly.
+ *
+ * @param[in] arg Unused.
+ * @return NULL when @ref terminate is set.
  */
 void* input_thread(void* arg) {
     (void)arg;
@@ -415,7 +390,7 @@ void* input_thread(void* arg) {
 
     print_rpm(current_rpm); // Initial draw
 
-    while (!terminate) {
+    while (!atomic_load(&terminate)) {
         int ret = poll(&pfd, 1, INPUT_POLL_MS);
         if (ret <= 0 || !(pfd.revents & POLLIN)) continue; // Timeout: recheck terminate
 
@@ -445,21 +420,13 @@ void* input_thread(void* arg) {
 }
 
 
-/*
- * Name:         enable_raw_mode
- * Purpose:      Puts STDIN into raw mode: disables canonical (line-buffered)
- *               input and local echo so arrow-key escape sequences can be
- *               read byte-by-byte without the user needing to press Enter,
- *               and without the escape bytes being echoed to the screen.
- *               ISIG is deliberately left enabled so Ctrl+C / Ctrl+\ still
- *               raise SIGINT/SIGQUIT for signal_thread to catch.
- * Arguments:    None.
- * Output:       None.
- * Modifies:     STDIN termios settings; orig_termios/termios_saved globals.
- * Returns:      0 on success, -1 on failure.
- * Assumptions:  STDIN is an interactive terminal (isatty).
- * Bugs:         None known.
- * Notes:
+/**
+ * @brief Puts stdin into raw mode, so arrow keys can be read without Enter or echo.
+ *
+ * Disables line buffering and echo. ISIG stays on so Ctrl+C and Ctrl+\\ still raise SIGINT and SIGQUIT for the signal thread.
+ *
+ * @retval 0  Raw mode enabled.
+ * @retval -1 stdin is not a terminal, or the terminal settings could not be read or set.
  */
 static int enable_raw_mode(void) {
     if (!isatty(STDIN_FILENO)) {
@@ -486,19 +453,15 @@ static int enable_raw_mode(void) {
 }
 
 
-/*
- * Name:         Main
- * Purpose:      Opens the GPIO line, starts the signal/sender/input threads,
- *               and blocks until a termination signal is received.
- * Arguments:    gpio_chip (optional): GPIO chip device path. Default GPIO_CHIP.
- *               gpio_pin  (optional): BCM pin offset. Default GPIO_PIN.
- *               max_rpm   (optional): upper RPM bound. Default MAX_RPM_DEFAULT.
- * Output:       Prints an in-place RPM status line; error messages to stderr.
- * Modifies:     GPIO pin state, terminal mode.
- * Returns:      0 on clean shutdown, 1 on setup failure.
- * Assumptions:  gpio_pin/max_rpm, if supplied, are valid integers.
- * Bugs:         None known.
- * Notes:
+/**
+ * @brief Opens the GPIO line, starts the signal, sender and input threads, and waits for a signal.
+ *
+ * @param[in] argc Argument count.
+ * @param[in] argv Arguments: @n
+ *   gpio_chip - GPIO chip device path (required). @n
+ *   gpio_pin - BCM pin offset, default GPIO_PIN. @n
+ *   max_rpm - upper RPM bound, default MAX_RPM_DEFAULT.
+ * @return 0 on a clean shutdown, 1 if an argument, the GPIO or the terminal could not be set up.
  */
 int main(int argc, char *argv[]) {
 
@@ -510,8 +473,26 @@ int main(int argc, char *argv[]) {
     program_name = argv[0];
 
     const char *chip_path = (argc >= 2) ? argv[1] : GPIO_CHIP;
-    offset = (argc >= 3) ? (unsigned int)atoi(argv[2]) : GPIO_PIN;
-    max_rpm = (argc >= 4) ? atoi(argv[3]) : MAX_RPM_DEFAULT;
+    offset = GPIO_PIN;
+    max_rpm = MAX_RPM_DEFAULT;
+    if (argc >= 3) { // Reject text and negative numbers, atoi() would turn them into 0 or a huge pin number.
+        char *end = NULL;
+        long pin = strtol(argv[2], &end, 10);
+        if (end == argv[2] || *end != '\0' || pin < 0 || pin > 1023) {
+            safe_console_error("Invalid GPIO pin '%s'\n", argv[2]);
+            return 1;
+        }
+        offset = (unsigned int)pin;
+    }
+    if (argc >= 4) {
+        char *end = NULL;
+        long rpm = strtol(argv[3], &end, 10);
+        if (end == argv[3] || *end != '\0' || rpm < MIN_RPM || rpm > 1000000) {
+            safe_console_error("Invalid max RPM '%s'\n", argv[3]);
+            return 1;
+        }
+        max_rpm = (int)rpm;
+    }
 
     if (max_rpm < MIN_RPM) {
         safe_console_error("max_rpm must be >= %d\n", MIN_RPM);
@@ -551,7 +532,9 @@ int main(int argc, char *argv[]) {
     request = gpiod_chip_request_lines(chip, NULL, line_cfg);
     if (!request) { perror("request lines"); cleanup_and_exit(1); }
     gpiod_line_config_free(line_cfg); // Free this struct.
+    line_cfg = NULL;                  // cleanup_and_exit() frees these again if they are not NULL.
     gpiod_line_settings_free(settings); // Free this struct.
+    settings = NULL;
 #else
     gpio_line = gpiod_chip_get_line(chip, offset);
     if (!gpio_line) { perror("get line"); cleanup_and_exit(1); }
@@ -584,25 +567,29 @@ int main(int argc, char *argv[]) {
     // Set the initial pulse interval before any thread reads it
     shared_interval_ns = compute_interval_ns(current_rpm);
 
-    if (pthread_create(&sig_thread, NULL, signal_thread, NULL) != 0) {
-        safe_console_error("Failed to create signal thread: %s\n", strerror(errno));
-        terminate = 1;
+    int rc = pthread_create(&sig_thread, NULL, signal_thread, NULL);
+    if (rc != 0) {
+        safe_console_error("Failed to create signal thread: %s\n", strerror(rc));
+        atomic_store(&terminate, true);
         cleanup_and_exit(1);
     } else sig_thread_created = true;
 
-    if (pthread_create(&send_thread, NULL, sender_thread, NULL) != 0) {
-        safe_console_error("Failed to create sender thread: %s\n", strerror(errno));
-        terminate = 1;
+    rc = pthread_create(&send_thread, NULL, sender_thread, NULL);
+    if (rc != 0) {
+        safe_console_error("Failed to create sender thread: %s\n", strerror(rc));
+        atomic_store(&terminate, true);
         cleanup_and_exit(1);
     } else send_thread_created = true;
 
-    if (pthread_create(&input_thread_id, NULL, input_thread, NULL) != 0) {
-        safe_console_error("Failed to create input thread: %s\n", strerror(errno));
-        terminate = 1;
+    rc = pthread_create(&input_thread_id, NULL, input_thread, NULL);
+    if (rc != 0) {
+        safe_console_error("Failed to create input thread: %s\n", strerror(rc));
+        atomic_store(&terminate, true);
         cleanup_and_exit(1);
     } else input_thread_created = true;
 
     pthread_join(sig_thread, NULL);
+    sig_thread_created = false; // Already joined, so cleanup_and_exit() must not cancel and join it again.
     cleanup_and_exit(0);
     return 0; // Unreachable, quiets no-return-value warnings
 }
