@@ -1,37 +1,31 @@
-/*
- * File:     crc_utils.c
- * Author:   Bruce Dearing
- * Date:     26/11/2025
- * Version:  1.0
- * Purpose:  Program to declare cyclic redundancy check (CRC) helper functions for sensor emulation.
+/**
+ * @file      crc_utils.c
+ * @author    Bruce Dearing
+ * @date      21/12/2026
+ * @version   1.1
+ * @brief     Cyclic redundancy check (CRC) and checksum helpers for sensor emulation.
  *
- * Mods:
- *
- *
+ * @par Modification history
+ *            21/12/2026 - crc_ccitt() result limited to 16 bits and bytes treated as unsigned, documentation corrected
+ *                         (checksum_m256, calculate_cs2 and calculate_cs4 are sums, not XORs), Doxygen comments.
  */
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
-#include <regex.h>
 #include "crc_utils.h"
 
-#define MAX_PACKET_LENGTH 256
+#define MAX_PACKET_LENGTH 256  ///< Longest buffer crc16() and checksum_m256() will process, longer ones return 0.
 
-/*
- * Name:         crc16
- * Purpose:      Returns the CRC value of the buffer string provided.
- * Arguments:    buffer - the string to calculate the CRC from.
- *               length - the length of the buffer string.
+/**
+ * @brief CRC-16/GENIBUS of a buffer: polynomial 0x1021, initial value 0xFFFF, final XOR 0xFFFF, no reflection.
  *
- * Output:       None.
- * Modifies:     unsigned short crc.
- * Returns:      the calculated CRC value of the string provided or -1 on failure.
- * Assumptions:
+ * Check value for "123456789" is 0xD64E.
  *
- * Bugs:         None known.
- * Notes:
+ * @param[in] buffer The bytes to check.
+ * @param[in] length Number of bytes, 1 to MAX_PACKET_LENGTH.
+ * @return The CRC, or 0 if buffer is NULL or length is outside 1 to MAX_PACKET_LENGTH (a CRC of 0 is therefore not proof of success).
  */
 unsigned short crc16(char *buffer, int length) {
 	if (buffer == NULL || length <= 0 || length > MAX_PACKET_LENGTH) return 0;
@@ -52,19 +46,14 @@ unsigned short crc16(char *buffer, int length) {
     return crc;
 }
 
-/*
- * Name:         calculate_crc8
- * Purpose:      Returns the CRC value of the buffer string provided.
- * Arguments:    buffer - the string to calculate the CRC from.
- *               length - the length of the buffer string.
+/**
+ * @brief CRC-8 of a buffer: polynomial 0x07, initial value 0x00, final XOR 0xFF.
  *
- * Output:       None.
- * Modifies:     unsigned short crc.
- * Returns:      the calculated CRC value of the string provided.
- * Assumptions:
+ * Check value for "123456789" is 0x0B. Not used by any program at present.
  *
- * Bugs:         None known.
- * Notes:
+ * @param[in] data   The bytes to check.
+ * @param[in] length Number of bytes.
+ * @return The CRC.
  */
 uint8_t calculate_crc8(const uint8_t *data, size_t length) {
     uint8_t crc = 0x00;
@@ -85,18 +74,13 @@ uint8_t calculate_crc8(const uint8_t *data, size_t length) {
 }
 
 
-/*
- * Name:         crc_ccitt
- * Purpose:      Returns the CRC value of the buffer string provided.
- * Arguments:    line_of_date - the string to calculate the CRC from.
+/**
+ * @brief CRC-16/XMODEM (polynomial 0x1021, initial value 0) of a NUL terminated string, using the byte-swap method.
  *
- * Output:       None.
- * Modifies:     unsigned int crc.
- * Returns:      the calculated crc value of the string provided.
- * Assumptions:
+ * Check value for "123456789" is 0x31C3. Same result as crc16_ccitt(). Not used by any program at present.
  *
- * Bugs:         None known.
- * Notes:
+ * @param[in] line_of_data The string to check.
+ * @return The 16-bit CRC, or 0 if the string is NULL.
  */
 unsigned int crc_ccitt(char *line_of_data) {
 	if (line_of_data == NULL) return 0;
@@ -106,29 +90,24 @@ unsigned int crc_ccitt(char *line_of_data) {
     size_t len = strlen(line_of_data);
 	for (i=0; i < len; i++) {
         unsigned crc_new = (unsigned char)(crc >> 8) | (crc << 8);
-        crc_new ^= line_of_data[i];
+        crc_new ^= (unsigned char)line_of_data[i];
         crc_new ^= (unsigned char)(crc_new & 0xff) >> 4;
         crc_new ^= crc_new << 12;
         crc_new ^= (crc_new & 0xff) << 5;
-        crc = crc_new;
+        crc = crc_new & 0xFFFFu; // Keep it to 16 bits, as the algorithm expects.
     }
     return (crc);
 }
 
 
-/*
- * Name:         crc16_ccitt
- * Purpose:      Returns the CRC value of the buffer string provided.
- * Arguments:    line_of_date - the string to calculate the CRC from.
- *				 length - the length of the string.
+/**
+ * @brief CRC-16/XMODEM of a buffer: polynomial 0x1021, initial value 0x0000, no reflection, no final XOR.
  *
- * Output:       None.
- * Modifies:     uint16_t crc.
- * Returns:      the calculated crc value of the string provided.
- * Assumptions:
+ * Check value for "123456789" is 0x31C3.
  *
- * Bugs:         None known.
- * Notes:
+ * @param[in] data   The bytes to check.
+ * @param[in] length Number of bytes.
+ * @return The CRC.
  */
 uint16_t crc16_ccitt(const uint8_t *data, size_t length) {
     uint16_t crc = 0x0000; // Initial value
@@ -148,18 +127,14 @@ uint16_t crc16_ccitt(const uint8_t *data, size_t length) {
 }
 
 
-/*
- * Name:         checksum_m256
- * Purpose:      Takes a  string, and returns a checksum of the characters XOR.
- * Arguments:    str_to_chk the string that checksum will be calculated for, it is set to uint_8 to eliminate any sign errors.
- *				 length the length of the string to check.
- * Output:       None.
- * Modifies:     None.
- * Returns:      returns an unsigned 8 bit integer of the checksum of str_to_chk.
- * Assumptions:  Terminate is set to false.
+/**
+ * @brief 8-bit sum (modulo 256) of a buffer.
  *
- * Bugs:         None known.
- * Notes:        To print in HEX utilize dprintf(serial_fd, "%s%02X\r\n", str_to_chk, check_sum(str_to_chk));
+ * To print in hex use, for example, safe_serial_write(fd, "%s%02X\r\n", str, checksum_m256(str, strlen(str))).
+ *
+ * @param[in] str_to_chk The bytes to sum, unsigned so there are no sign errors.
+ * @param[in] length     Number of bytes, 1 to MAX_PACKET_LENGTH.
+ * @return The sum modulo 256, or 0 if the buffer is NULL or length is outside 1 to MAX_PACKET_LENGTH.
  */
 uint8_t checksum_m256(const uint8_t *str_to_chk, size_t length) {
 
@@ -174,18 +149,11 @@ uint8_t checksum_m256(const uint8_t *str_to_chk, size_t length) {
     return (uint8_t)(checksum & 0xFF);
 }
 
-/*
- * Name:         checksumXOR
- * Purpose:      Takes a '\0' delimited string, and returns a checksum of the characters XOR.
- * Arguments:    str_to_chk the string that checksum will be calculated for
+/**
+ * @brief 8-bit XOR of every character of a string.
  *
- * Output:       None.
- * Modifies:     None.
- * Returns:      returns an unsigned 8 bit integer of the checksum of str_to_chk.
- * Assumptions:  Terminate is set to false.
- *
- * Bugs:         None known.
- * Notes:        To print in HEX utilize dprintf(serial_fd, "%c%s%c%02X\r\n",2, str_to_chk, check_sum(str_to_chk));
+ * @param[in] str_to_chk NUL terminated string.
+ * @return The XOR, or 0 if the string is NULL.
  */
 uint8_t checksumXOR(const char *str_to_chk) {
 
@@ -201,18 +169,12 @@ uint8_t checksumXOR(const char *str_to_chk) {
 }
 
 
-/*
- * Name:         calculate_cs2
- * Purpose:      Takes a '\0' delimited string, and returns a checksum of the characters XOR.
- * Arguments:    str_to_chk the string that checksum will be calculated for
+/**
+ * @brief 8-bit sum (modulo 256) of a buffer, the CS2 checksum.
  *
- * Output:       None.
- * Modifies:     None.
- * Returns:      returns an unsigned char of the checksum of str.
- * Assumptions:  Terminate is set to false.
- *
- * Bugs:         None known.
- * Notes:        To print in HEX utilize dprintf(serial_fd, "%c%s%c%02X\r\n",2, str_to_chk, check_sum(str_to_chk));
+ * @param[in] str Bytes to sum.
+ * @param[in] len Number of bytes.
+ * @return The sum modulo 256.
  */
 unsigned char calculate_cs2(const char *str, size_t len) {
     unsigned char sum = 0;
@@ -224,18 +186,12 @@ unsigned char calculate_cs2(const char *str, size_t len) {
     return sum;
 }
 
-/*
- * Name:         calculate_cs4
- * Purpose:      Takes a '\0' delimited string, and returns a checksum of the characters XOR.
- * Arguments:    str_to_chk the string that checksum will be calculated for
+/**
+ * @brief 16-bit sum (modulo 65536) of a buffer, the CS4 checksum.
  *
- * Output:       None.
- * Modifies:     None.
- * Returns:      returns an unsigned 16 bit integer of the checksum of str_to_chk.
- * Assumptions:  Terminate is set to false.
- *
- * Bugs:         None known.
- * Notes:        To print in HEX utilize dprintf(serial_fd, "%c%s%c%02X\r\n",2, str_to_chk, check_sum(str_to_chk));
+ * @param[in] str Bytes to sum.
+ * @param[in] len Number of bytes.
+ * @return The sum modulo 65536.
  */
 uint16_t calculate_cs4(const char *str, size_t len) {
     uint16_t sum = 0; // uint16_t naturally wraps at 65535
@@ -246,18 +202,12 @@ uint16_t calculate_cs4(const char *str, size_t len) {
 }
 
 
-/*
- * Name:         calculate_csx
- * Purpose:      Takes a '\0' delimited string, and returns a checksum of the characters XOR.
- * Arguments:    str_to_chk the string that checksum will be calculated for
+/**
+ * @brief XOR checksum with the $ and * characters counted as 0, the CSX checksum.
  *
- * Output:       None.
- * Modifies:     None.
- * Returns:      returns an unsigned 8 bit integer of the checksum of str_to_chk.
- * Assumptions:  Terminate is set to false.
- *
- * Bugs:         None known.
- * Notes:        To print in HEX utilize dprintf(serial_fd, "%c%s%c%02X\r\n",2, str_to_chk, check_sum(str_to_chk));
+ * @param[in] str Bytes to check.
+ * @param[in] len Number of bytes.
+ * @return The XOR.
  */
 unsigned char calculate_csx(const char *str, size_t len) {
     unsigned char xor_result = 0;
@@ -275,18 +225,13 @@ unsigned char calculate_csx(const char *str, size_t len) {
     return xor_result;
 }
 
-/*
- * Name:         checksum
- * Purpose:      Takes a '\0' delimited string, and returns a checksum of the characters XOR.
- * Arguments:    str_to_chk the string that checksum will be calculated for
+/**
+ * @brief Single-character checksum of a string: (sum of the characters AND 0x3F) + 0x20.
  *
- * Output:       None.
- * Modifies:     None.
- * Returns:      returns an unsigned char of the checksum of str.
- * Assumptions:  Terminate is set to false.
+ * The result is always a printable character from space (0x20) to underscore (0x5F).
  *
- * Bugs:         None known.
- * Notes:        To print in HEX utilize dprintf(serial_fd, "%c%s%c%02X\r\n",2, str_to_chk, check_sum(str_to_chk));
+ * @param[in] str NUL terminated string.
+ * @return The checksum character, or a space if the string is NULL.
  */
 char checksum(const char *str) {
     int sum = 0;

@@ -1,12 +1,15 @@
-/*
- * File:     serial_utils.c
- * Author:   Bruce Dearing
- * Date:     04/12/2025
- * Version:  1.0
- * Purpose:  Program to handle setting up a serial connection and two threads
- * Mods:
+/**
+ * @file      serial_utils.c
+ * @author    Bruce Dearing
+ * @date      21/12/2026
+ * @version   1.1
+ * @brief     Serial port set-up, mode and baud rate selection, and thread-safe serial writes.
  *
- *
+ * @par Modification history
+ *            21/12/2026 - is_valid_tty() reads the regex error before freeing the regex, safe_serial_write() keeps errno
+ *                         across the unlock, SDI-12 no longer reports "RS-422 / RS-232 mode selected", a baud rate that
+ *                         is not a standard value now warns, duplicate include removed, documentation corrected,
+ *                         Doxygen comments.
  */
 
 #include <stdio.h>
@@ -25,43 +28,31 @@
 #include <regex.h>
 #include <signal.h>
 #include <stdatomic.h>
-#include <stdarg.h>
 #include <time.h>
 #include "serial_utils.h"
 
-#define SERIAL_PORT "/dev/ttyUSB0"   // Adjust as needed, main has logic to take arguments for a new location
-#define BAUD_RATE   B9600	     // Adjust as needed, main has logic to take arguments for a new baud rate
-#define MAX_LINE_LENGTH 1024
-#define MAX_MSG_BUF 256 // regerror message buffer max size.
-static pthread_mutex_t serial_write_mutex = PTHREAD_MUTEX_INITIALIZER;
+#define SERIAL_PORT "/dev/ttyUSB0"   ///< Default serial port (unused here, the programs have their own).
+#define BAUD_RATE   B9600            ///< Default baud rate, used when an argument is invalid.
+#define MAX_LINE_LENGTH 1024         ///< Unused.
+#define MAX_MSG_BUF 256              ///< Size of the regerror() message buffer.
+static pthread_mutex_t serial_write_mutex = PTHREAD_MUTEX_INITIALIZER; ///< Serialises every serial write.
 
 
-/*
- * Name:         safe_serial_write
- * Purpose:      Serializes writes to the serial device to ensure that all writes do not
- *               interleave and create errors.
- * Arguments:    fmt -  the string representing the format you want the the function to print.
- *               ... - a list of potential unfixed arguments, that can be supplied to the format string.
- *               i.e. if you supplied safe_write_response("%s%c%d", string_var, char_var, decimal_var); it would
- *               use vdprintf to print those variables in the format specified by fmt.
+/**
+ * @brief printf() to a serial device under a mutex, so writes from different threads do not interleave.
  *
- * Output:       Error message, if the file is not open.
- * Modifies:     None.
- * Returns:      None.
- * Assumptions:  The file is open, and the line read is less than MAX_LINE_LENGTH
+ * Uses vdprintf(), then waits for the output to be transmitted with tcdrain(). A failed write is reported on stderr.
  *
- * Bugs:         None known.
- * Notes:        va_start is a C macro that initializes a variable argument list, which
- *               is a list of arguments passed to a function that can have a variable
- * 		 		 number of parameters. It must be called before any other variable argument
- * 		 		 macros, such as va_arg, and requires two arguments: the va_list variable and
- *  		 	 the name of the last fixed argument in the function's parameter list in our case fmt.
+ * @param[in] fd  The open serial device.
+ * @param[in] fmt printf() style format string.
+ * @param[in] ... Arguments for the format.
  */
 void safe_serial_write(int fd, const char *fmt, ...) {
     va_list args;
     pthread_mutex_lock(&serial_write_mutex);
     va_start(args, fmt);
     int result = vdprintf(fd, fmt, args);
+    int saved_errno = errno; // Keep the write error safe from the calls below.
     va_end(args);
 
 	if (result >= 0) {
@@ -71,39 +62,25 @@ void safe_serial_write(int fd, const char *fmt, ...) {
     pthread_mutex_unlock(&serial_write_mutex);
 
     if (result < 0) {
-        fprintf(stderr, "Serial write error: %s\n", strerror(errno));
+        fprintf(stderr, "Serial write error: %s\n", strerror(saved_errno));
     }
 }
 
-/*
- * Name:         serial_utils_cleanup
- * Purpose:      Cleans up the serial_write_mutex, by callinf mutex_destroy.
- * Arguments:    None.
+/**
+ * @brief Destroys the serial write mutex.
  *
- * Output:       None.
- * Modifies:     Destroys serial_write_mutex.
- * Returns:      None.
- * Assumptions:  serial_write_mutex exists.
- *
- * Bugs:         None known.
- * Notes:
+ * @note Call once, after every thread that writes has been joined.
  */
 void serial_utils_cleanup(void) {
     pthread_mutex_destroy(&serial_write_mutex);
 }
 
-/*
- * Name:         get_baud_rate
- * Purpose:      Checks if the given baud rate is a standard value and returns its string name.
- * Arguments:    baud_rate: the integer value representing the baud rate provided as an argument to main.
+/**
+ * @brief Converts a baud rate argument to a termios speed constant.
  *
- * Output:       None.
- * Modifies:     None.
- * Returns:      returns a string representing the correct baud rate or B9600 as the default.
- * Assumptions:  baud_rate is a integer and is within the standard values
- *
- * Bugs:         None known.
- * Notes:
+ * @param[in] baud_rate The rate as text, e.g. "9600".
+ * @return The matching speed_t (50 to 921600). B9600 with a warning on stderr if the text is not a positive number or is not
+ *         a standard rate.
  */
 speed_t get_baud_rate(const char *baud_rate) {
     char *endptr;
@@ -135,30 +112,23 @@ speed_t get_baud_rate(const char *baud_rate) {
         case 230400: return B230400;
         case 460800: return B460800;
         case 921600: return B921600;
-        default: return BAUD_RATE; // Default value
+        default:
+            fprintf(stderr, "Warning: Unsupported baud rate '%s', using default 9600\n", baud_rate);
+            return BAUD_RATE; // Default value
     }
 }
 
 
-/*
- * Name:         is_valid_tty
- * Purpose:      Checks if the given string matches the regular expression ^/dev/tty(S|USB)[0-9]+$
- *		 		 This regular expression can match /dev/ttyS0 a non-usb serial device or /dev/ttyUSB0
- * Arguments:    str: the string representing the file descriptor of the serial port which should
- * 		 		 match the pattern ^/dev/tty(S|USB)[0-9]+$.
- * 		   		 The pattern to match: ^/dev/tty(S|USB|ACM)[0-9]+$
- * 		   		 ^ marks the start of the string, $ marks the end.
- *		   		 (S|USB|ACM) checks for ttyS or ttyUSB or ttyACM
- *               [0-9]+ matches one or more digits.
-
- * Output:       Prints to stdout the appropriate error message if one is encountered.
- * Modifies:     None.
- * Returns:      return 0 if the string matches, 1 otherwise
- * Assumptions:  str is a valid char * pointer and the line contains
- *               characters other than white space, and points to an FD.
+/**
+ * @brief Checks that a serial port name matches ^/dev/tty(S|USB|ACM|V|v|pts/)[0-9]+$.
  *
- * Bugs:         None known.
- * Notes:
+ * Accepts /dev/ttyS0, /dev/ttyUSB0, /dev/ttyACM0, /dev/ttyV0 and /dev/ttyv0 style names.
+ *
+ * @param[in] str The port name.
+ * @retval 0 The name matches.
+ * @retval 1 No match, or the regular expression failed (reported on stderr).
+ *
+ * @note The "pts/" alternative only matches names such as /dev/ttypts/0, not the real /dev/pts/0.
  */
 int is_valid_tty(const char *str) {
     regex_t regex;
@@ -175,20 +145,20 @@ int is_valid_tty(const char *str) {
     // Execute the regular expression
     reti = regexec(&regex, str, 0, NULL, 0);
 
-    // Free memory allocated to the pattern buffer by regcomp
-    regfree(&regex);
-
     if (reti == 0) {
+        regfree(&regex); // Free memory allocated to the pattern buffer by regcomp
         // Match found
         return 0;
     } else if (reti == REG_NOMATCH) {
+        regfree(&regex);
         // No match
         return 1;
     } else {
-        // Error
+        // Error. regerror() needs the regex, so read the message before freeing it.
         char msgbuf[MAX_MSG_BUF]; // 256
         regerror(reti, &regex, msgbuf, sizeof(msgbuf));
 		msgbuf[sizeof(msgbuf) - 1] = '\0';  // Manually terminate for safety.
+        regfree(&regex);
         fprintf(stderr, "Regex match failed: %s\n", msgbuf);
         return 1;
     }
@@ -197,18 +167,12 @@ int is_valid_tty(const char *str) {
 // ---------------- Serial configuration ----------------
 
 
-/*
- * Name:         get_mode
- * Purpose:      Checks if the given serial protocol is a standard value and returns its enum name.
- * Arguments:    mode: the string value representing the serial protocol provided as an argument to main.
+/**
+ * @brief Converts a serial mode argument to a SerialMode.
  *
- * Output:       None.
- * Modifies:     None.
- * Returns:      returns a string representing the correct serial protocol RS485 as the default.
- * Assumptions:  None.
- *
- * Bugs:         None known.
- * Notes:
+ * @param[in] mode "RS422", "RS485", "RS232" or "SDI12".
+ * @return SERIAL_RS422 for RS422 and RS232 (electrically the same, full duplex with no RTS toggling), SERIAL_RS485,
+ *         SERIAL_SDI12, or SERIAL_RS485 for anything else.
  */
 SerialMode get_mode(const char *mode) {
     if (strcmp(mode, "RS422") == 0) {
@@ -225,18 +189,11 @@ SerialMode get_mode(const char *mode) {
 }
 
 
-/*
- * Name:         sdi12_wake_sensor
- * Purpose:      sends a break signal to an SDI-12 sensor to wake it, before sending commands.
- * Arguments:    fd the serial device file descriptor.
+/**
+ * @brief Wakes an SDI-12 sensor by sending a break and a short marking period, before sending a command.
  *
- * Output:       None.
- * Modifies:     None.
- * Returns:      None.
- * Assumptions:  None.
- *
- * Bugs:         None known.
- * Notes:
+ * @param[in] fd The open serial device.
+ * @note tcsendbreak() with 0 sends a break of 0.25 to 0.5 s on Linux, longer than the 12 ms SDI-12 asks for.
  */
 void sdi12_wake_sensor(int fd) {
     // Send a break signal.
@@ -248,21 +205,17 @@ void sdi12_wake_sensor(int fd) {
 }
 
 
-/*
- * Name:         open_serial_port
- * Purpose:      Takes a file descriptor to a serial device, and opens up an RS-485 or RS-422 connection
+/**
+ * @brief Opens and configures a serial port.
  *
- * Arguments:    portname: the string representing the file descriptor of the serial port which should
- * 		 match the pattern ^/dev/ttyUSB[0-9]+$.
+ * Raw mode, no flow control, CLOCAL, and a read timeout of 0.1 s (VMIN 0, VTIME 1). RS232, RS422 and RS485 use 8N1 at
+ * the given baud rate. SDI-12 is fixed at 1200 baud, 7E1. In RS485 mode the driver's RS-485 support is enabled with
+ * RTS on send, if the driver allows it (otherwise a warning is printed and the port continues as RS-422).
  *
- * Output:       Prints to stderr the appropriate error message if one is encountered.
- * Modifies:     serial settings
- * Returns:      Returns an int representing a serial device FD if the FD opens, -1 otherwise
- * Assumptions:  portname is a valid char * pointer and the line contains
- *               characters other than white space, and points to an FD.
- *
- * Bugs:         None known.
- * Notes:
+ * @param[in] portname  The device, e.g. /dev/ttyUSB0 (checked with is_valid_tty() by the caller).
+ * @param[in] baud_rate A termios speed from get_baud_rate(), ignored for SDI-12.
+ * @param[in] mode      The serial mode from get_mode().
+ * @return The open file descriptor, or -1 on error (reported with perror()).
  */
 int open_serial_port(const char* portname, speed_t baud_rate, SerialMode mode) {
 
@@ -354,7 +307,7 @@ int open_serial_port(const char* portname, speed_t baud_rate, SerialMode mode) {
         } else {
             printf("RS-485 half-duplex mode enabled via ioctl.\n");
         }
-    } else {
+    } else if (mode != SERIAL_SDI12) {
         printf("RS-422 / RS-232 mode selected.\n");
     }
 #else

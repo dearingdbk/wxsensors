@@ -1,8 +1,14 @@
-/*
- * File:     tss928_utils.c
- * Author:   Bruce Dearing
- * Date:     16/01/2026
- * Purpose:  Implementation of BTD-300-specific logic.
+/**
+ * @file      tss928_utils.c
+ * @author    Bruce Dearing
+ * @date      21/12/2026
+ * @version   1.1
+ * @brief     Implementation of the Vaisala TSS928 lightning sensor state and strike bin logic.
+ *
+ * @par Modification history
+ *            21/12/2026 - Strike counts widened to 16 bits (255 and above wrapped), rotation angle widened to 16 bits,
+ *                         restore_sensor() recounts the totals, init uses calloc and checks its argument,
+ *                         TSS928_is_ready_to_send() uses fractional seconds and is false for an interval of 0, Doxygen comments.
  */
 
 #include <stdio.h>
@@ -14,25 +20,19 @@
 #include "tss928_utils.h"
 
 
-/*
- * Name:         init_tss928_sensor
- * Purpose:      Allocates memory for a PTB330 sensor structure and initializes
- * 				 all members (serial, baud, modules, etc.) to default factory values.
- * Arguments:    ptr - A pointer to a pointer of type ptb330_sensor, used to
- * 				 return the address of the allocated memory.
+/**
+ * @brief Allocates a sensor and sets it to its default values.
  *
- * Output:       An allocated and populated ptb330_sensor structure.
- * Modifies:     Allocates memory on the heap and updates the provided pointer.
- * Returns:      0 on success, -1 if memory allocation fails.
- * Assumptions:  The provided ptr is a valid address of a pointer.
+ * Defaults: address 1, polled mode (interval 0), rotation angle 120, ageing interval 15 minutes, empty strike bins,
+ * identity strings for a TSS928 V2.0. The sensor clock starts at the current UTC time of day.
  *
- * Bugs:         None known.
- * Notes:        Uses CLOCK_MONOTONIC for thread timing and UTC (gmtime) for
- * 				 the initial date string.
- *				 Must be freed by the caller.
+ * @param[out] ptr Receives the new sensor. Must be freed by the caller.
+ * @retval 0  Success.
+ * @retval -1 ptr is NULL or the allocation failed.
  */
 int init_TSS928_sensor(TSS928_sensor **ptr) {
-    *ptr = malloc(sizeof(TSS928_sensor));
+    if (ptr == NULL) return -1;
+    *ptr = calloc(1, sizeof(TSS928_sensor));
     if (!*ptr) return -1;
     TSS928_sensor *s = *ptr;
 	memset(&s->strikes, 0, sizeof(s->strikes));
@@ -68,114 +68,73 @@ int init_TSS928_sensor(TSS928_sensor **ptr) {
     return 0;
 }
 
-/*
- * Name:         TSS928_is_ready_to_send
- * Purpose:      Determines if the required time interval has elapsed since the
- * 				 last data transmission based on the sensor's configuration.
- * Arguments:    sensor - Pointer to the skyvue8_sensor structure containing
- * 				 mode and timing data.
+/**
+ * @brief Tells whether a periodic message is due.
  *
- * Output:       None.
- * Modifies:     None.
- * Returns:      true if the sensor is in RUN mode and the interval has passed;
- * 				 false otherwise.
- * Assumptions:  sensor->last_send_time was initialized with CLOCK_MONOTONIC.
- *
- * Bugs:         None known.
- * Notes:        Uses CLOCK_MONOTONIC to ensure timing remains consistent even
- * 				 if the system real-time clock is adjusted.
+ * @param[in] sensor The sensor, last_send_time must come from CLOCK_MONOTONIC.
+ * @return true if the sensor is in RUN mode, has a non-zero interval, and at least that many seconds (fractions counted)
+ *         have passed since the last send. false otherwise, including for a NULL sensor.
  */
 bool TSS928_is_ready_to_send(TSS928_sensor *sensor) {
-    if (!sensor || sensor->mode != SMODE_RUN) return false;
+    if (!sensor || sensor->mode != SMODE_RUN || sensor->message_interval == 0) return false;
 
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
 
-    long seconds = now.tv_sec - sensor->last_send_time.tv_sec;
-    if (seconds >= (long)sensor->message_interval) return true;
+    double elapsed = (double)(now.tv_sec - sensor->last_send_time.tv_sec) +
+                     (double)(now.tv_nsec - sensor->last_send_time.tv_nsec) / 1.0e9;
 
-    return false;
+    return (elapsed >= (double)sensor->message_interval);
 }
 
-/*
- * Name:         record_ground_strike()
- * Purpose:      Record the number of strikes/flashes of Cloud-Ground lightning.
- * Arguments:    bin - A StrikeBin struct containing a cicular bin of the strikes up to the aging interval.
- *               ring_index - the uint8_t representing the ring range of the strike 0/NEAR or 1/DIST.
- * 		         quadrant_index - the uint8_t representing the quadrant of the strike 0/N,1/NE,2/E,3/SE,4/S,5/SW,6/W,7/NW.
- *				 strike_count - the number of strikes/flashes to record during this interval.
- * Output:       NIL.
- * Modifies:     ground_history[][][].
- *				 ground_total[][].
- * Returns:      NIL.
- * Assumptions:  The provided bin is a valid address of a StrikeBin * pointer, and the ring_index, and quadrant_index are within range.
+/**
+ * @brief Adds ground strikes to the current minute of a range ring and quadrant.
  *
- * Bugs:         None known.
- * Notes:
+ * @param[in,out] bin            The strike bins. Updates the history, the ring/quadrant total and the grand total.
+ * @param[in]     ring_index     NEAR (0) or DIST (1).
+ * @param[in]     quadrant_index NORTH (0) to NORTH_WEST (7).
+ * @param[in]     strike_count   Strikes to add.
  *
+ * @note The indexes are not range checked.
  */
-void record_ground_strike(StrikeBin *bin, uint8_t ring_index, uint8_t quadrant_index, uint8_t strike_count){
+void record_ground_strike(StrikeBin *bin, uint8_t ring_index, uint8_t quadrant_index, uint16_t strike_count){
 	bin->ground_history[ring_index][quadrant_index][bin->current_minute_index]+= strike_count;
 	bin->ground_totals[ring_index][quadrant_index]+= strike_count;
     bin->total_strikes_since_reset += strike_count;
 }
 
-/*
- * Name:         record_overhead_strike()
- * Purpose:      Record the number of strikes/flashes of Cloud-Ground lightning.
- * Arguments:    bin - A StrikeBin struct containing a cicular bin of the strikes up to the aging interval.
- *				 strike_count - the number of strikes/flashes to record during this interval.
- * Output:       NIL.
- * Returns:      NIL.
- * Modifies:     overhead_history[]
- *				 overhead_total
- * Assumptions:  The provided bin is a valid address of a StrikeBin * pointer.
+/**
+ * @brief Adds overhead strikes to the current minute.
  *
- * Bugs:         None known.
- * Notes:
- *
+ * @param[in,out] bin          The strike bins.
+ * @param[in]     strike_count Strikes to add.
  */
-void record_overhead_strike(StrikeBin *bin, uint8_t strike_count){
+void record_overhead_strike(StrikeBin *bin, uint16_t strike_count){
 	bin->overhead_history[bin->current_minute_index]+= strike_count;
 	bin->overhead_total+= strike_count;
     bin->total_strikes_since_reset += strike_count;
 }
 
-/*
- * Name:         record_cloud_strike()
- * Purpose:      Record the number of strikes/flashes of Intracloud lightning.
- * Arguments:    bin - A StrikeBin struct containing a cicular bin of the strikes up to the aging interval.
- *				 strike_count - the number of strikes/flashes to record during this interval.
- * Output:       NIL.
- * Returns:      NIL.
- * Modifies:     cloud_history[]
- *				 cloud_total
- * Assumptions:  The provided bin is a valid address of a StrikeBin * pointer.
+/**
+ * @brief Adds intra-cloud flashes to the current minute.
  *
- * Bugs:         None known.
- * Notes:
- *
+ * @param[in,out] bin          The strike bins.
+ * @param[in]     strike_count Flashes to add.
  */
-void record_cloud_strike(StrikeBin *bin, uint8_t strike_count){
+void record_cloud_strike(StrikeBin *bin, uint16_t strike_count){
 	bin->cloud_history[bin->current_minute_index] += strike_count;
 	bin->cloud_total += strike_count;
     bin->total_strikes_since_reset += strike_count;
 }
 
 
-/*
- * Name:         advance_one_minute()
- * Purpose:      Advance the circular bin array storing strike/flash counts.
- * Arguments:    bin - A StrikeBin struct containing a cicular bin of the strikes up to the aging interval.
- * Output:       NIL.
- * Returns:      NIL.
- * Modifies:     cloud_history[]
- *				 cloud_total
- * Assumptions:  The provided bin is a valid address of a StrikeBin * pointer.
+/**
+ * @brief Moves the bins on by one minute and drops the minute that has aged out.
  *
- * Bugs:         None known.
- * Notes:
+ * The slot that becomes current is subtracted from every total and cleared, so the totals always cover the last
+ * aging_interval minutes.
  *
+ * @param[in,out] bin The strike bins.
  */
 void advance_one_minute(StrikeBin *bin){
 	bin->current_minute_index = (bin->current_minute_index + 1) % bin->aging_interval;
@@ -198,36 +157,20 @@ void advance_one_minute(StrikeBin *bin){
 }
 
 
-/*
- * Name:         conduct_self_test()
- * Purpose:      Conducts a self test of the sensor, for this implementation it just means resetiing the total_strikes.
- * Arguments:    sensor - A TSS-928 sensor struct.
- * Output:       NIL.
- * Returns:      NIL.
- * Modifies:     sensor->strikes.total_strikes_since_reset.
- * Assumptions:  The provided sensor is a valid address of a TSS928_sensor * pointer.
+/**
+ * @brief Runs the self test, which for the emulator just clears total_strikes_since_reset.
  *
- * Bugs:         None known.
- * Notes:
- *
+ * @param[in,out] sensor The sensor.
  */
 void conduct_self_test(TSS928_sensor *sensor) {
 	sensor->strikes.total_strikes_since_reset = 0; // reset the total strikes.
 }
 
 
-/*
- * Name:         reset_sensor()
- * Purpose:      Conducts a self test of the sensor, for this implementation it just means resetiing the total_strikes.
- * Arguments:    sensor - A TSS-928 sensor struct.
- * Output:       NIL.
- * Returns:      NIL.
- * Modifies:     sensor->strikes.total_strikes_since_reset.
- * Assumptions:  The provided sensor is a valid address of a TSS928_sensor * pointer.
+/**
+ * @brief Clears every strike bin, sets the ageing interval back to 15 minutes and restarts the run time.
  *
- * Bugs:         None known.
- * Notes:
- *
+ * @param[in,out] sensor The sensor.
  */
 void reset_sensor(TSS928_sensor *sensor) {
 	memset(&sensor->strikes, 0, sizeof(sensor->strikes)); // zero out the strike struct
@@ -236,23 +179,14 @@ void reset_sensor(TSS928_sensor *sensor) {
 }
 
 
-/*
- * Name:         update_sensor_time()
- * Purpose:      Updates the human readable UTP time of the sensor.
- * Arguments:    time_str - The char * string representing the new time for the sensor.
- *				 sensor_time a tm struct within a TSS-928 sensor.
- * Output:       NIL.
- * Returns:      -1 on invalid format fo the time_str string.
- *               -2 if the times are out of range.
- *				 0 if the update of the new time is successful.
- * Modifies:     TSS928 sensor->sensor_time->tm_hour.
- * 			     TSS928 sensor->sensor_time->tm_min.
- * 			     TSS928 sensor->sensor_time->tm_sec.
- * Assumptions:  The provided sensor is a valid address of a TSS928_sensor tm struct * pointer.
+/**
+ * @brief Sets the sensor clock from an hh:mm:ss string.
  *
- * Bugs:         None known.
- * Notes:
- *
+ * @param[in]  time_str    The new time, e.g. 12:30:00.
+ * @param[out] sensor_time Receives tm_hour, tm_min and tm_sec.
+ * @retval 0  Updated.
+ * @retval -1 time_str is not three numbers separated by colons.
+ * @retval -2 A field is out of range (hours 0-23, minutes and seconds 0-59).
  */
 int update_sensor_time(const char *time_str, struct tm *sensor_time) {
     int h, m, s;
@@ -272,25 +206,27 @@ int update_sensor_time(const char *time_str, struct tm *sensor_time) {
     return 0;
 }
 
-/*
- * Name:         restore_sensor()
- * Purpose:      Restores the sensor to default settings.
- * Arguments:    sensor a TSS-928 sensor pointer.
- * Output:       NIL.
- * Returns:      NIL.
- * Modifies:     TSS928 sensor->rotation_angle.
- * 			     TSS928 sensor->strikes.aging_interval.
- * Assumptions:  The provided sensor is a valid address of a TSS928_sensor tm struct * pointer.
+/**
+ * @brief Restores the defaults: angle 0 and a 15 minute ageing interval.
  *
- * Bugs:         None known.
- * Notes:
+ * The totals are recounted by set_aging_interval(), so none are left from a longer window.
  *
-*/
+ * @param[in,out] sensor The sensor.
+ */
 void restore_sensor(TSS928_sensor *sensor) {
 	sensor->rotation_angle = 0;
-	sensor->strikes.aging_interval = 15;
+	set_aging_interval(&sensor->strikes, 15); // Recounts the totals for a 15 minute window, just setting aging_interval would leave anything older than 15 minutes counted forever.
 }
 
+/**
+ * @brief Changes the ageing window and recounts the totals to match.
+ *
+ * Minutes at or beyond the new interval are cleared, the totals are rebuilt from what is left, and the current
+ * minute index wraps to 0 if it is outside the new window.
+ *
+ * @param[in,out] bin          The strike bins. Left alone if NULL.
+ * @param[in]     new_interval Minutes, 1 to MAX_HISTORY_MINS. Ignored if outside that range.
+ */
 void set_aging_interval(StrikeBin *bin, uint8_t new_interval) {
     if (!bin || new_interval == 0 || new_interval > MAX_HISTORY_MINS) return;
 

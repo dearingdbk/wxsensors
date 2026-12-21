@@ -1,14 +1,14 @@
-/*
- * File:     file_utils.c
- * Author:   Bruce Dearing
- * Date:     13/01/2026
- * Version:  1.0
- * Purpose:  Thread-safe file reading utilities for sensor data files.
- *           Provides functions to read lines from files with proper thread
- *           synchronization and automatic file rewinding/cycling.
+/**
+ * @file      file_utils.c
+ * @author    Bruce Dearing
+ * @date      21/12/2026
+ * @version   1.1
+ * @brief     Thread-safe file reading utilities for sensor data files.
  *
- * Mods:
+ * Reads lines from a file under a mutex, rewinding to the start at the end of a regular file so the data repeats.
  *
+ * @par Modification history
+ *            21/12/2026 - time_t cast for printf, Doxygen comments.
  */
 
 #include <stdio.h>
@@ -18,39 +18,20 @@
 #include <time.h>
 #include "file_utils.h"
 
-#define MAX_LINE_LENGTH 1024
+#define MAX_LINE_LENGTH 1024 ///< Size of the line buffer. A longer line is returned in pieces of at most 1023 characters.
 
-/*
- * Name:         get_next_line_copy
- * Purpose:      Reads a line from a file with thread-safe access. Automatically
- *               handles EOF by rewinding (for regular files) or waiting (for pipes).
- *               Returns a heap-allocated copy of the line.
+/**
+ * @brief Reads the next line of a file under a mutex, rewinding to the start at the end of a regular file.
  *
- * Arguments:    file_ptr - FILE pointer to read from (must be already opened)
- *               file_mutex - Mutex to serialize access to the file
+ * On EOF a regular file is rewound and the first line returned, so the data loops. A pipe or stream cannot be
+ * rewound: its EOF flag is cleared and NULL is returned, so the caller can try again later.
  *
- * Output:       Error messages to stderr if file operations fail
- * Modifies:     file_ptr position (advances to next line or rewinds)
- * Returns:      Heap-allocated string containing the line (without CR/LF)
- *               NULL if file is empty, closed, or on error
+ * @param[in] file_ptr   An open file.
+ * @param[in] file_mutex Mutex that serialises access to file_ptr, initialised by the caller.
+ * @return A heap copy of the line without its CR/LF, which the caller must free(), or NULL if file_ptr is NULL,
+ *         the file is empty or unreadable, a stream has run dry, or the allocation failed.
  *
- * Assumptions:  - file_ptr is valid and open
- *               - file_mutex is properly initialized
- *               - Lines are shorter than MAX_LINE_LENGTH
- *
- * Bugs:         None known.
- *
- * Notes:        IMPORTANT: Caller must free() the returned pointer!
- *
- *               For regular files: Automatically rewinds to beginning on EOF
- *               For pipes/streams: Clears EOF and returns NULL (caller should retry)
- *               The function handles both:
- *               1. Regular files (can seek) - loops the data
- *               2. Pipes/streams (cannot seek) - waits for more data
- *
- *               This makes it suitable for both:
- *               - Static data files that should loop
- *               - Network streams that may temporarily run dry
+ * @note Lines of 1024 characters or more are split: the rest comes back from the next call as another line.
  */
 char *get_next_line_copy(FILE *file_ptr, pthread_mutex_t *file_mutex) {
     char temp[MAX_LINE_LENGTH];
@@ -86,7 +67,7 @@ char *get_next_line_copy(FILE *file_ptr, pthread_mutex_t *file_mutex) {
             pthread_mutex_unlock(file_mutex);
 
             // Log to help diagnose network/pipe issues
-            fprintf(stderr, "[%ld] Stream EOF reached. Waiting for more data...\n", time(NULL));
+            fprintf(stderr, "[%ld] Stream EOF reached. Waiting for more data...\n", (long)time(NULL));
             return NULL;
         }
     }
@@ -109,17 +90,8 @@ char *get_next_line_copy(FILE *file_ptr, pthread_mutex_t *file_mutex) {
     return result;
 }
 
-/*
- * Name:         file_utils_cleanup
- * Purpose:      Cleanup function for file utilities module.
- *               Currently no resources to clean up, but provided for
- *               consistency with other utility modules and future expansion.
- *
- * Arguments:    None
- * Returns:      None
- *
- * Notes:        Should be called before program exit for consistency.
- *               Future versions might add cleanup logic here.
+/**
+ * @brief Reserved for future use, does nothing.
  */
 void file_utils_cleanup(void) {
     // Currently nothing to clean up.

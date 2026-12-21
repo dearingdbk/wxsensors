@@ -1,14 +1,20 @@
-/*
- * File:     g0872f1_utils.c
- * Author:   Bruce Dearing
- * Date:     16/01/2026
- * Purpose:  Implementation of Goodrich 0872F1 Ice Detector specific logic
- *           (sensor init, Stull wet-bulb temperature).
+/**
+ * @file      g0872f1_utils.c
+ * @author    Bruce Dearing
+ * @date      21/12/2026
+ * @version   1.1
+ * @brief     Implementation of Goodrich 0872F1 Ice Detector specific logic (sensor init, Stull wet-bulb temperature,
+ *            ice-liquid ratio).
  *
- * Build:    needs -lm (atan, sqrt, pow), e.g.  gcc ... ice.c g0872f1_utils.c ... -lm -lpthread
+ * @note      Needs -lm (atan, sqrt), e.g. gcc ... ice.c g0872f1_utils.c ... -lm -lpthread
+ *
+ * @par Modification history
+ *            21/12/2026 - init checks its argument, Doxygen comments.
  */
 
+/// @cond INTERNAL
 #define _POSIX_C_SOURCE 200809L   // gmtime_r / clock_gettime under -std=c11
+/// @endcond
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,26 +24,23 @@
 #include "crc_utils.h"
 #include "g0872f1_utils.h"
 
-// Stull (2011) stated validity of the wet-bulb approximation.
-#define STULL_RH_MIN_PCT   5.0
-#define STULL_RH_MAX_PCT  99.0
+#define STULL_RH_MIN_PCT   5.0   ///< Stull (2011) lower RH limit of validity, percent.
+#define STULL_RH_MAX_PCT  99.0   ///< Stull (2011) upper RH limit of validity, percent.
 
-/*
- * Name:         init_G0872F1_sensor
- * Purpose:      Allocates a G0872F1_sensor structure and initializes its members.
- * Arguments:    ptr - address of a pointer that receives the allocated structure.
+/**
+ * @brief Allocates a sensor and sets its default identity.
  *
- * Output:       An allocated and populated G0872F1_sensor structure.
- * Modifies:     Allocates memory on the heap and updates the provided pointer.
- * Returns:      0 on success, -1 if memory allocation fails.
- * Assumptions:  The provided ptr is a valid address of a pointer.
+ * Zero initialised (calloc), so fields not set here (e.g. output_rate) are 0. Defaults: unit F, address 0, ASCII
+ * polled mode, serial 0025036130, name G0872F1. The sensor clock starts at the current UTC time of day.
  *
- * Bugs:         None known.
- * Notes:        Zero-initialised (calloc), so fields not set below (e.g. output_rate) are 0
- *               rather than heap garbage. Uses CLOCK_MONOTONIC for timing and UTC (gmtime_r)
- *               for the initial date. Must be freed by the caller.
+ * @param[out] ptr Receives the new sensor. Must be freed by the caller.
+ * @retval 0  Success.
+ * @retval -1 ptr is NULL or the allocation failed.
+ *
+ * @todo probe_type, device_type, serial number and firmware were carried over from the HC2A and mean nothing for the 0872F1.
  */
 int init_G0872F1_sensor(G0872F1_sensor **ptr) {
+    if (ptr == NULL) return -1;
     *ptr = calloc(1, sizeof(G0872F1_sensor));
     if (!*ptr) return -1;
     G0872F1_sensor *s = *ptr;
@@ -66,11 +69,13 @@ int init_G0872F1_sensor(G0872F1_sensor **ptr) {
     return 0;
 }
 
-/*
- * Name:         G0872F1_is_ready_to_send
- * Purpose:      Legacy from the continuous-output sensors. The 0872F1 emulator is polled and
- *               ice.c no longer calls this; kept only so the prototype in the header still links.
- * Returns:      true for M1/M2, false otherwise (or NULL sensor).
+/**
+ * @brief Legacy from the continuously sending sensors, no longer called by ice.c.
+ *
+ * Kept so the prototype in the header still links.
+ *
+ * @param[in] sensor The sensor.
+ * @return true for SMODE_M1 and SMODE_M2, false otherwise or for a NULL sensor.
  */
 bool G0872F1_is_ready_to_send(G0872F1_sensor *sensor) {
     if (!sensor) return false;
@@ -79,15 +84,16 @@ bool G0872F1_is_ready_to_send(G0872F1_sensor *sensor) {
     return false;
 }
 
-/*
- * Name:         wet_bulb_temp_c
- * Purpose:      Wet-bulb temperature from dry-bulb temperature and RH (Stull 2011).
- * Arguments:    temp_c: dry-bulb temperature, deg C. rh_pct: relative humidity, percent.
- * Returns:      Wet-bulb temperature, deg C.
- * Notes:        Stull is stated valid for RH 5-99 % and -20 to 50 deg C. RH is clamped to
- *               that range, and the result is capped at the dry-bulb temperature (wet-bulb
- *               can't exceed it). Temperature is NOT clamped; below -20 deg C the result is
- *               an extrapolation, which is harmless for icing (wet-bulb is far below 0 anyway).
+/**
+ * @brief Wet-bulb temperature from dry-bulb temperature and RH (Stull 2011).
+ *
+ * Stull is stated valid for RH 5-99 % and -20 to 50 degrees C. RH is clamped to that range and the result is capped
+ * at the dry-bulb temperature, since wet-bulb cannot exceed it. Temperature is not clamped; below -20 C the result
+ * is an extrapolation, which is harmless for icing as wet-bulb is then far below 0.
+ *
+ * @param[in] temp_c Dry-bulb temperature, degrees C.
+ * @param[in] rh_pct Relative humidity, percent.
+ * @return Wet-bulb temperature, degrees C.
  */
 double wet_bulb_temp_c(double temp_c, double rh_pct) {
     if (rh_pct < STULL_RH_MIN_PCT) rh_pct = STULL_RH_MIN_PCT;
@@ -102,25 +108,29 @@ double wet_bulb_temp_c(double temp_c, double rh_pct) {
     return (wb_temp > temp_c) ? temp_c : wb_temp;
 }
 
+/**
+ * @brief Ice-liquid ratio for a wet-bulb temperature.
+ *
+ * Cubic fit using ILR_COEFF_A to ILR_COEFF_D, clamped to 0.0-1.0. The ratio converts liquid-equivalent precipitation
+ * rate into ice thickness on the probe.
+ *
+ * @param[in] wet_bulb_temp Wet-bulb temperature, degrees C.
+ * @return The ratio, 0.0 to 1.0.
+ */
 double get_ilr(double wet_bulb_temp) {
-    //double wb_3 = pow(wet_bulb_temp, 3); // Using pow(a,b) here is overkill, and requires math.h overhead.
-    //double wb_2 = pow(wet_bulb_temp, 2); 
-
     double ilr = ((ILR_COEFF_A * wet_bulb_temp + ILR_COEFF_B) * wet_bulb_temp + ILR_COEFF_C) * wet_bulb_temp + ILR_COEFF_D;
     
-        // Clamp result to valid [0.0, 1.0] ratio bounds
+    // Clamp result to valid [0.0, 1.0] ratio bounds
     if (ilr < 0.0) return 0.0;
     if (ilr > 1.0) return 1.0;
     return ilr;
-    // return (-0.0071 * wb_3) - (0.1039 * wb_2) - (0.3904 * wet_bulb_temp) + 0.5545;
 }
 
-/*
- * Name:         generate_jitter
- * Purpose:      jitters the Hz of the ice accretion sensor, to real-life scenarios.
- * Arguments:    NIL
- * Returns:      [-30.0, +30.0] 
- * Notes:        Uniform jitter. Not used by ice.c; call srand() once at startup if this is used.
+/**
+ * @brief Random jitter for the probe frequency.
+ *
+ * @return A value in [-30.0, +30.0] Hz, uniformly distributed.
+ * @note Not used by ice.c. Call srand() once at start-up before using it.
  */
 float generate_jitter(void) {
     return ((float)rand() / (float)RAND_MAX) * 60.0f - 30.0f;
