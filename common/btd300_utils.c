@@ -1,8 +1,9 @@
-/*
- * File:     btd300_utils.c
- * Author:   Bruce Dearing
- * Date:     16/01/2026
- * Purpose:  Implementation of BTD-300-specific logic.
+/**
+ * @file     btd300_utils.c
+ * @author   Bruce Dearing
+ * @date     21/12/2026
+ * @version  1.1
+ * @brief    Implementation of BTD-300-specific logic (sensor state, distance limits, date/time helpers).
  */
 
 #include <stdio.h>
@@ -14,25 +15,19 @@
 #include "btd300_utils.h"
 
 
-/*
- * Name:         init_skyvue8_sensor
- * Purpose:      Allocates memory for a PTB330 sensor structure and initializes
- * 				 all members (serial, baud, modules, etc.) to default factory values.
- * Arguments:    ptr - A pointer to a pointer of type ptb330_sensor, used to
- * 				 return the address of the allocated memory.
+/**
+ * @brief Allocates a BTD-300 sensor structure and sets every member to its default value.
  *
- * Output:       An allocated and populated ptb330_sensor structure.
- * Modifies:     Allocates memory on the heap and updates the provided pointer.
- * Returns:      0 on success, -1 if memory allocation fails.
- * Assumptions:  The provided ptr is a valid address of a pointer.
+ * @param[out] ptr Receives the address of the allocated, zero-filled and initialised sensor.
+ * @return 0 on success, -1 if memory allocation fails.
  *
- * Bugs:         None known.
- * Notes:        Uses CLOCK_MONOTONIC for thread timing and UTC (gmtime) for
- * 				 the initial date string.
- *				 Must be freed by the caller.
+ * Defaults: address 1, serial number "000008675309", RUN mode, 2 second interval, and the FAA flash limits
+ * (5, 10, 20 and 30 NM, in decametres).
+ *
+ * @note Uses CLOCK_MONOTONIC for last_send_time. The caller must free the sensor.
  */
 int init_BTD300_sensor(BTD300_sensor **ptr) {
-    *ptr = malloc(sizeof(BTD300_sensor));
+    *ptr = calloc(1, sizeof(BTD300_sensor));
     if (!*ptr) return -1;
 
     BTD300_sensor *s = *ptr;
@@ -43,7 +38,7 @@ int init_BTD300_sensor(BTD300_sensor **ptr) {
     s->address = 1;
 	// Configuration
     s->mode = SMODE_RUN;
-    s->message_interval = 2; // 0 means the skyvue8 is polled.
+    s->message_interval = 2; // 0 means the sensor is polled.
     s->overhead = 926; // sets the overhead lightning limit to 5 NM or 926 decametres
     s->vicinity = 1852; // sets the overhead lightning limit to 10 NM or 1852 decametres
     s->near_distant = 3704; // sets the overhead lightning limit to 20 NM or 3704 decametres
@@ -53,22 +48,13 @@ int init_BTD300_sensor(BTD300_sensor **ptr) {
     return 0;
 }
 
-/*
- * Name:         BTD300_is_ready_to_send
- * Purpose:      Determines if the required time interval has elapsed since the
- * 				 last data transmission based on the sensor's configuration.
- * Arguments:    sensor - Pointer to the skyvue8_sensor structure containing
- * 				 mode and timing data.
+/**
+ * @brief Determines if the message interval has elapsed since the last transmission.
  *
- * Output:       None.
- * Modifies:     None.
- * Returns:      true if the sensor is in RUN mode and the interval has passed;
- * 				 false otherwise.
- * Assumptions:  sensor->last_send_time was initialized with CLOCK_MONOTONIC.
+ * @param[in] sensor The sensor, with its mode and last_send_time.
+ * @return true if the sensor is in RUN mode and the interval has passed, false otherwise (or if sensor is NULL).
  *
- * Bugs:         None known.
- * Notes:        Uses CLOCK_MONOTONIC to ensure timing remains consistent even
- * 				 if the system real-time clock is adjusted.
+ * @note Uses CLOCK_MONOTONIC (whole seconds), so it is not affected by changes to the system clock.
  */
 bool BTD300_is_ready_to_send(BTD300_sensor *sensor) {
     if (!sensor || sensor->mode != SMODE_RUN) return false;
@@ -83,18 +69,11 @@ bool BTD300_is_ready_to_send(BTD300_sensor *sensor) {
 }
 
 
-/*
- * Name:         reset_flash
- * Purpose:      resets a BTD-300 lightning sensor.
- * Arguments:    ptr - a pointer to a flash_sensor struct.
+/**
+ * @brief Resets the flash distance limits to the FAA defaults (5, 10, 20, 30 NM).
  *
- * Output:       Error message if unable to allocate memory for the struct.
- * Modifies:     Updates the default values of provided sensor.
- * Returns:      1 on failure, 0 on success.
- * Assumptions:
- *
- * Bugs:         None known.
- * Notes:        int snprintf(char *str, size_t size, const char *format, ...);
+ * @param[in,out] ptr Pointer to the sensor pointer.
+ * @return 0 on success, 1 if the sensor pointer is NULL.
  */
 int reset_flash(BTD300_sensor **ptr) {
     if (*ptr == NULL) {
@@ -110,18 +89,13 @@ int reset_flash(BTD300_sensor **ptr) {
     return 0;
 }
 
-/*
- * Name:         set_dist
- * Purpose:      sets a BTD-300 lightning sensor.
- * Arguments:    ptr - a pointer to a flash_sensor struct.
+/**
+ * @brief Sets one of the flash distance limits.
  *
- * Output:       Error message if unable to allocate memory for the struct.
- * Modifies:     Updates the default values of provided sensor.
- * Returns:      -1 on failure, 1 on success.
- * Assumptions:  "DISTx,yyyy" Set Distance Limits x == 0-OH, 1-V, 2-ND, 3-FD. yyyy == decametres
- *
- * Bugs:         None known.
- * Notes:        int snprintf(char *str, size_t size, const char *format, ...);
+ * @param[in,out] ptr Pointer to the sensor pointer.
+ * @param[in] distance_id 0 = overhead, 1 = vicinity, 2 = near distant, 3 = far distant. Any other value changes nothing.
+ * @param[in] distance The new limit in decametres (stored as uint16_t).
+ * @return 1 on success, -1 if the sensor pointer is NULL.
  */
 int set_dist(BTD300_sensor **ptr, int distance_id, int distance) {
     if (*ptr == NULL) {
@@ -151,24 +125,21 @@ int set_dist(BTD300_sensor **ptr, int distance_id, int distance) {
 }
 
 
-/*
- * Name:         parse_to_epoch
- * Purpose:      Parse a DDMMYY string and HHMMSS string into a UTC epoch time_t.
- * 				 e.g. date="010124", time="235959" -> epoch for 2024-01-01 23:59:59 UTC.
- * Arguments:    date_token a date string to convert to epoch time.
- *				 time_token a time string to convert to epoch time.
- * Output:       NIL.
- * Modifies:     Local copy of a tm struct.
- * Returns:      time_t - integer representing epoch time of the converted data and time strings.
- * Assumptions:  The provided date and time token strings are valid dates, and in the correct format.
+/**
+ * @brief Converts a DDMMYY date string and an HHMMSS time string to a UTC epoch.
  *
- * Bugs:         None known.
- * Notes:        Uses UTC time.
+ * @param[in] date_token The date string, e.g. "010124".
+ * @param[in] time_token The time string, e.g. "235959".
+ * @return The epoch (e.g. 2024-01-01 23:59:59 UTC), or 0 if either string is NULL or shorter than 6 characters.
  *
+ * @note Uses UTC. The digits themselves are not validated.
  */
 time_t parse_to_epoch(const char *date_token, const char *time_token)
 {
     struct tm t = {0}; // Use a local tm struct, zeroized.
+
+    if (date_token == NULL || time_token == NULL ||
+        strnlen(date_token, 6) < 6 || strnlen(time_token, 6) < 6) return 0; // Too short to hold DDMMYY / HHMMSS.
 
     // Parse DDMMYY
     t.tm_mday  =  (date_token[0] - '0') * 10 + (date_token[1] - '0');
@@ -186,44 +157,28 @@ time_t parse_to_epoch(const char *date_token, const char *time_token)
 }
 
 
-/*
- * Name:         epoch_to_date
- * Purpose:      Format an epoch time_t back to a DDMMYY string.
- * Arguments:    epoch - A time_t pointer used to get the current date.
- *               buf - A char* pointer used to hold the current date string DDMMYY, buf must be at least 7 bytes.
- * Output:       NIL.
- * Modifies:     buf - snprintf to the char* pointer the date string.
- * Returns:      NIL.
- * Assumptions:  The provided buf is a valid address of a char * pointer, of size 7 bytes, and time_t epoch is not null.
+/**
+ * @brief Formats an epoch as a DDMMYY string (UTC).
  *
- * Bugs:         None known.
- * Notes:        Uses UTC time.
- *
+ * @param[in] epoch The time to format.
+ * @param[out] buf Receives the string, must hold at least DATE_STRING (7) bytes.
  */
 void epoch_to_date(time_t epoch, char *buf)
 {
     struct tm t;
 	gmtime_r(&epoch, &t);
-	strftime(buf, sizeof(buf), "%d%m%y", &t);
+	strftime(buf, DATE_STRING, "%d%m%y", &t); // sizeof(buf) is the size of the pointer, not the buffer.
 }
 
-/*
- * Name:         epoch_to_time
- * Purpose:      Format an epoch time_t back to a HHMMSS string.
- * Arguments:    epoch - A time_t pointer used to get the current epoch time.
- *               buf - A char* pointer used to hold the current time string HHMMSS, buf must be at least 7 bytes.
- * Output:       NIL.
- * Modifies:     buf - snprintf to the char* pointer the time string.
- * Returns:      NIL.
- * Assumptions:  The provided buf is a valid address of a char * pointer, of size 7 bytes, and time_t epoch is not null.
+/**
+ * @brief Formats an epoch as a HHMMSS string (UTC).
  *
- * Bugs:         None known.
- * Notes:        Uses UTC time.
- *
+ * @param[in] epoch The time to format.
+ * @param[out] buf Receives the string, must hold at least TIME_STRING (7) bytes.
  */
 void epoch_to_time(time_t epoch, char *buf)
 {
     struct tm t;
 	gmtime_r(&epoch, &t);
-	strftime(buf, sizeof(buf), "%H%M%S", &t);
+	strftime(buf, TIME_STRING, "%H%M%S", &t); // sizeof(buf) is the size of the pointer, not the buffer.
 }

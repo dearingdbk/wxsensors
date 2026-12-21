@@ -1,14 +1,23 @@
-/*
- * File:     sensor_control.c
- * Author:   Bruce Dearing
- * Date:     07-01-2026
- * Version:  1.0
- * Purpose:  GTK 3 GUI application to control wxsensors emulator programs.
- *           Provides start/stop buttons, status LEDs, and flag entry for each sensor.
+/**
+ * @file     sensor_control.c
+ * @author   Bruce Dearing
+ * @date     21/12/2026
+ * @version  1.1
+ * @brief    GTK 3 GUI application to control the wxsensors emulator programs.
  *
- * Compile:  gcc -o sensor_control sensor_control.c $(pkg-config --cflags --libs gtk+-3.0) -Wall -Wextra
+ * Provides a start and stop button, a status LED and an editable flags entry for each sensor, plus Start All and
+ * Stop All buttons. Each sensor is started as `./bin/\<name\>/\<name\> \<flags\>` in its own session (setsid), so
+ * Stop can signal the whole process group.
  *
- * Usage:    ./sensor_control
+ * Compile:  `gcc -o sensor_control sensor_control.c $(pkg-config --cflags --libs gtk+-3.0) -Wall -Wextra`
+ *
+ * Usage:    `./sensor_control` (run from the directory that contains bin/ and data_files/).
+ *
+ * Mods:
+ *  - 21/12/2026 v1.1 The argument list is built before fork(), so the child only calls setsid() and execvp().
+ *    Stop signals the process group and the process itself, waits up to 3 seconds and then sends SIGKILL, instead
+ *    of waiting forever. AddressSanitizer suppression also works with compilers that lack __has_feature.
+ *    Doxygen comments.
  */
 
 #include <gtk/gtk.h>
@@ -23,9 +32,18 @@
 /* AddressSanitizer suppression for GTK/GLib internal leaks.
  * This function is automatically called by the LeakSanitizer at startup.
  */
-#if defined(__has_feature)
-#  if __has_feature(address_sanitizer) || defined(__SANITIZE_ADDRESS__)
-extern const char* __lsan_default_suppressions() {
+/// @cond INTERNAL
+#if defined(__SANITIZE_ADDRESS__)
+#  define WX_ASAN 1                 // GCC
+#elif defined(__has_feature)
+#  if __has_feature(address_sanitizer)
+#    define WX_ASAN 1               // Clang
+#  endif
+#endif
+
+#ifdef WX_ASAN
+const char* __lsan_default_suppressions(void);
+const char* __lsan_default_suppressions(void) {
     return "leak:libgtk-3.so\n"
            "leak:libglib-2.0.so\n"
            "leak:libgobject-2.0.so\n"
@@ -33,36 +51,38 @@ extern const char* __lsan_default_suppressions() {
            "leak:libdbus-1.so\n";
 }
 #endif
-#endif
+/// @endcond
 
 
-#define MAX_SENSORS 10
-#define MAX_PATH_LEN 256
-#define MAX_FLAGS_LEN 512
-#define MAX_WINDOW_WIDTH 950
-#define MAX_WINDOW_HEIGHT 700
+#define MAX_SENSORS 10        ///< Maximum number of sensor rows.
+#define MAX_PATH_LEN 256      ///< Maximum length of the executable path.
+#define MAX_FLAGS_LEN 512     ///< Maximum length of the flags string passed to a sensor.
+#define MAX_WINDOW_WIDTH 950  ///< Default window width.
+#define MAX_WINDOW_HEIGHT 700 ///< Default window height.
+#define STOP_WAIT_MS 3000     ///< How long Stop waits for a sensor to exit before sending SIGKILL.
 
-// Sensor definition structure
+/** @brief Static definition of one sensor. */
 typedef struct {
-    const char *name;
-    const char *display_name;
-    const char *default_flags;
+    const char *name;           ///< Name of the executable (and its folder under ./bin/).
+    const char *display_name;   ///< Label shown in the GUI.
+    const char *default_flags;  ///< Default command line arguments, editable in the GUI.
 } SensorDef;
 
-// Runtime sensor state structure
+/** @brief Runtime state and widgets of one sensor row. */
 typedef struct {
-    SensorDef *def;
-    GtkWidget *led_area;
-    GtkWidget *flags_entry;
-    GtkWidget *start_button;
-    GtkWidget *stop_button;
-    pid_t pid;
-    gboolean running;
-    guint timeout_id;
+    SensorDef *def;           ///< The sensor definition.
+    GtkWidget *led_area;      ///< Status LED drawing area.
+    GtkWidget *flags_entry;   ///< Entry holding the command line arguments.
+    GtkWidget *start_button;  ///< Start button.
+    GtkWidget *stop_button;   ///< Stop button.
+    pid_t pid;                ///< Process ID of the running sensor, 0 if not running.
+    gboolean running;         ///< TRUE while the sensor process is running.
+    guint timeout_id;         ///< GLib timeout source that watches the process, 0 if none.
 } SensorState;
 
 // Global sensor definitions *** Make all changes and additions here, the code will handle the rest.
 // {<NAME_OF_EXECUTABLE>, <GUI_SENSOR_LABEL>, <FLAGS_PROVIDED_TO_SENSOR>}
+/// Sensor definitions. The list ends with a {NULL, NULL, NULL} entry.
 static SensorDef sensor_defs[] = {
     {"wind",        "Gill WindObserver 75",     "./data_files/wind/wind_gust.txt /dev/ttyV7 9600 RS485"},
     {"rh_temp",     "Rotronic HC2A-S3",         "./data_files/rh_temp/rh_temp_data2.txt /dev/ttyUSB1 19200 RS485"},
@@ -77,12 +97,16 @@ static SensorDef sensor_defs[] = {
 };
 
 // Global array of sensor states
-static SensorState sensors[MAX_SENSORS];
-static int num_sensors = 0;
+static SensorState sensors[MAX_SENSORS]; ///< State of each sensor row.
+static int num_sensors = 0;              ///< Number of rows created.
 
-/*
- * Name:         draw_led
- * Purpose:      Draw the status LED circle (green=running, red=stopped)
+/**
+ * @brief Draws the status LED circle (green = running, red = stopped).
+ *
+ * @param[in] widget The drawing area.
+ * @param[in] cr The cairo context to draw with.
+ * @param[in] data The SensorState of the row (as gpointer).
+ * @return FALSE, so other handlers still run.
  */
 static gboolean draw_led(GtkWidget *widget, cairo_t *cr, gpointer data) {
     SensorState *sensor = (SensorState *)data;
@@ -113,9 +137,11 @@ static gboolean draw_led(GtkWidget *widget, cairo_t *cr, gpointer data) {
     return FALSE;
 }
 
-/*
- * Name:         check_process
- * Purpose:      Periodically check if the sensor process is still running
+/**
+ * @brief Periodic check (1 second) that a sensor process is still running.
+ *
+ * @param[in] data The SensorState of the row (as gpointer).
+ * @return TRUE to keep checking, FALSE once the process has exited (the row is reset to the stopped state).
  */
 static gboolean check_process(gpointer data) {
     SensorState *sensor = (SensorState *)data;
@@ -145,9 +171,11 @@ static gboolean check_process(gpointer data) {
     return TRUE;  // Continue checking
 }
 
-/*
- * Name:         show_error_dialog
- * Purpose:      Display an error message dialog
+/**
+ * @brief Displays a modal error message dialog.
+ *
+ * @param[in] parent A widget in the window that owns the dialog.
+ * @param[in] message The message to show.
  */
 static void show_error_dialog(GtkWidget *parent, const char *message) {
     GtkWidget *dialog;
@@ -161,15 +189,25 @@ static void show_error_dialog(GtkWidget *parent, const char *message) {
     gtk_widget_destroy(dialog);
 }
 
-/*
- * Name:         on_start_clicked
- * Purpose:      Handle start button click - spawn the sensor process
+/**
+ * @brief Start button handler: spawns the sensor process.
+ *
+ * @param[in] widget The button (unused, may be NULL).
+ * @param[in] data The SensorState of the row (as gpointer).
+ *
+ * Runs `./bin/\<name\>/\<name\>` with the arguments from the flags entry, in a new session. Shows an error dialog if the
+ * flags entry is empty or fork() fails. If exec fails the child exits and check_process() resets the row about a second later.
  */
 static void on_start_clicked(GtkWidget *widget, gpointer data) {
     SensorState *sensor = (SensorState *)data;
     const gchar *flags;
     char executable[MAX_PATH_LEN];
-    char command[MAX_PATH_LEN + MAX_FLAGS_LEN];
+    char command[MAX_PATH_LEN + MAX_FLAGS_LEN + 2];
+    char *args[32];
+    char flags_copy[MAX_FLAGS_LEN];
+    int argc = 0;
+    char *token;
+    char *saveptr;
     pid_t pid;
 
     (void)widget;
@@ -190,6 +228,17 @@ static void on_start_clicked(GtkWidget *widget, gpointer data) {
     snprintf(command, sizeof(command), "%s %s", executable, flags);
     g_print("Starting: %s\n", command);
 
+    // Build the argument array before fork(), so the child only calls async-signal-safe functions.
+    strncpy(flags_copy, flags, sizeof(flags_copy) - 1);
+    flags_copy[sizeof(flags_copy) - 1] = '\0';
+    args[argc++] = executable;
+    token = strtok_r(flags_copy, " ", &saveptr);
+    while (token != NULL && argc < 31) {
+        args[argc++] = token;
+        token = strtok_r(NULL, " ", &saveptr);
+    }
+    args[argc] = NULL;
+
     pid = fork();
 
     if (pid == -1) {
@@ -198,25 +247,7 @@ static void on_start_clicked(GtkWidget *widget, gpointer data) {
     }
     if (pid == 0) {
         // Child process
-        char *args[32];
-        char flags_copy[MAX_FLAGS_LEN];
-        int argc = 0;
-        char *token;
-        char *saveptr;
-
-        // Create new process group
-        setsid();
-
-        // Build argument array
-        args[argc++] = executable;
-        strncpy(flags_copy, flags, sizeof(flags_copy) - 1);
-        flags_copy[sizeof(flags_copy) - 1] = '\0';
-        token = strtok_r(flags_copy, " ", &saveptr);
-        while (token != NULL && argc < 31) {
-            args[argc++] = token;
-            token = strtok_r(NULL, " ", &saveptr);
-        }
-        args[argc] = NULL;
+        setsid(); // Create new process group
 
         execvp(executable, args);
         // If exec fails
@@ -236,9 +267,13 @@ static void on_start_clicked(GtkWidget *widget, gpointer data) {
     sensor->timeout_id = g_timeout_add(1000, check_process, sensor);
 }
 
-/*
- * Name:         on_stop_clicked
- * Purpose:      Handle stop button click - terminate the sensor process
+/**
+ * @brief Stop button handler: terminates the sensor process.
+ *
+ * @param[in] widget The button (unused, may be NULL).
+ * @param[in] data The SensorState of the row (as gpointer).
+ *
+ * Sends SIGTERM to the process group and the process, waits up to STOP_WAIT_MS, then sends SIGKILL.
  */
 static void on_stop_clicked(GtkWidget *widget, gpointer data) {
     SensorState *sensor = (SensorState *)data;
@@ -247,10 +282,22 @@ static void on_stop_clicked(GtkWidget *widget, gpointer data) {
 
     if (sensor->pid > 0) {
         g_print("Stopping %s (PID: %d)\n", sensor->def->name, sensor->pid);
-        // Send SIGTERM to process group
+        // Send SIGTERM to the process group, and to the process itself in case it has not called setsid() yet.
         kill(-sensor->pid, SIGTERM);
-        // Wait for process to terminate
-        waitpid(sensor->pid, NULL, 0);
+        kill(sensor->pid, SIGTERM);
+        // Wait for the process to terminate, and escalate to SIGKILL if it does not.
+        int waited_ms = 0;
+        while (waitpid(sensor->pid, NULL, WNOHANG) == 0) {
+            if (waited_ms >= STOP_WAIT_MS) {
+                g_printerr("%s did not stop, sending SIGKILL\n", sensor->def->name);
+                kill(-sensor->pid, SIGKILL);
+                kill(sensor->pid, SIGKILL);
+                waitpid(sensor->pid, NULL, 0);
+                break;
+            }
+            usleep(50000);
+            waited_ms += 50;
+        }
         sensor->pid = 0;
     }
     if (sensor->timeout_id > 0) {
@@ -266,9 +313,11 @@ static void on_stop_clicked(GtkWidget *widget, gpointer data) {
     gtk_widget_set_sensitive(sensor->flags_entry, TRUE);
 }
 
-/*
- * Name:         on_start_all_clicked
- * Purpose:      Start all sensors that are not currently running
+/**
+ * @brief Starts every sensor that is not already running.
+ *
+ * @param[in] widget The button (unused).
+ * @param[in] data Unused.
  */
 static void on_start_all_clicked(GtkWidget *widget, gpointer data) {
     int i;
@@ -283,9 +332,11 @@ static void on_start_all_clicked(GtkWidget *widget, gpointer data) {
     }
 }
 
-/*
- * Name:         on_stop_all_clicked
- * Purpose:      Stop all running sensors
+/**
+ * @brief Stops every running sensor.
+ *
+ * @param[in] widget The button (unused).
+ * @param[in] data Unused.
  */
 static void on_stop_all_clicked(GtkWidget *widget, gpointer data) {
     int i;
@@ -300,9 +351,11 @@ static void on_stop_all_clicked(GtkWidget *widget, gpointer data) {
     }
 }
 
-/*
- * Name:         on_window_destroy
- * Purpose:      Clean up when window is closed - stop all sensors
+/**
+ * @brief Window close handler: stops all sensors and leaves the GTK main loop.
+ *
+ * @param[in] widget The window (unused).
+ * @param[in] data Unused.
  */
 static void on_window_destroy(GtkWidget *widget, gpointer data) {
     (void)widget;
@@ -312,9 +365,11 @@ static void on_window_destroy(GtkWidget *widget, gpointer data) {
     gtk_main_quit();
 }
 
-/*
- * Name:         create_sensor_row
- * Purpose:      Create a GTK box containing all widgets for one sensor
+/**
+ * @brief Creates the box of widgets for one sensor (LED, name, flags entry, Start and Stop buttons).
+ *
+ * @param[in,out] sensor The sensor state, whose widget pointers are filled in.
+ * @return The horizontal box holding the row.
  */
 static GtkWidget *create_sensor_row(SensorState *sensor) {
     GtkWidget *hbox;
@@ -362,9 +417,10 @@ static GtkWidget *create_sensor_row(SensorState *sensor) {
     return hbox;
 }
 
-/*
- * Name:         apply_css
- * Purpose:      Apply CSS styling to the application
+/**
+ * @brief Applies the CSS styling to the application.
+ *
+ * @note The start-btn, stop-btn, header-label and sensor-row classes are defined here but not currently assigned to any widget.
  */
 static void apply_css(void) {
     GtkCssProvider *provider;
@@ -385,9 +441,10 @@ static void apply_css(void) {
     g_object_unref(provider);
 }
 
-/*
- * Name:         create_main_window
- * Purpose:      Build the main application window with all widgets
+/**
+ * @brief Builds the main window with the header, the sensor rows and the Start All and Stop All buttons.
+ *
+ * @return The window (not yet shown).
  */
 static GtkWidget *create_main_window(void) {
     GtkWidget *window;
@@ -503,9 +560,12 @@ static GtkWidget *create_main_window(void) {
     return window;
 }
 
-/*
- * Name:         main
- * Purpose:      Application entry point
+/**
+ * @brief Application entry point.
+ *
+ * @param[in] argc Argument count (passed to gtk_init()).
+ * @param[in] argv Arguments (passed to gtk_init()).
+ * @return 0 on exit.
  */
 int main(int argc, char *argv[]) {
     GtkWidget *window;

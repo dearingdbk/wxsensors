@@ -1,71 +1,71 @@
 /**
  * @file     btd300.c
- * @Author   Bruce Dearing
- * Date:     05/01/2026
- * Version:  1.0
- * Purpose:  Emulates a Biral BTD-300 Thunderstorm Detector over RS-422.
- *           This program sets up a serial connection with two threads:
- *            - Receiver thread: parses and responds to incoming commands
- *            - Sender thread: periodically transmits lightning/warning data when in sampling mode
+ * @author   Bruce Dearing
+ * @date     21/12/2026
+ * @version  1.1
+ * @brief    Emulates a Biral BTD-300 Thunderstorm Detector over RS-422/RS-485.
  *
- *           Supported commands (per Biral BTD protocol):
- *             RUN      - Start normal sampling mode
- *             STOP     - Stop sampling, enter idle mode
- *             R?       - Request self-test/status message
- *             PV?      - Request program version
- *             SN?      - Request serial number
- *             RTC?     - Request real-time clock date/time
- *             SITE?    - Request site characterisation values
- *             LOCAL?   - Request local calibration values
- *             LEVEL?   - Request sensitivity levels
- *             DIST?    - Request distance limits
- *             RELAY?   - Request relay parameters
- *             HYST?    - Request hysteresis times
- *             W?       - Request distant flash warning parameters
- *             DOSITE   - Start site characterisation process
- *             RST      - Reset sensor
+ * Sets up a serial connection with three threads:
+ *  - Receiver thread: parses and responds to incoming commands.
+ *  - Sender thread: periodically transmits lightning/warning data when in RUN mode.
+ *  - Signal thread: waits for SIGINT/SIGTERM/SIGQUIT and shuts the program down.
  *
- *           Output format (DATA message transmitted every 2 seconds):
- *             DATA:,ID,DDMMYY,HHMMSS,A,B,CC,DDDDD,flash1,flash2,flash3,flash4
- *           Where:
- *             ID     - Sensor identification (01-99)
- *             A      - Number of flashes detected (0-4)
- *             B      - Warning indicator (0=None, 1=Warning, 2=Alert, 3=Severe)
- *             CC     - Warning flags (corona, charged precip, lightning proximity)
- *             DDDDD  - Self-test flags (antenna status, faults)
- *             Each flash: DDMMYY,HHMMSS,CCC,XXXXX,XXX (time, centisec, distance decametres, bearing degrees)
+ * Implemented commands (per Biral BTD protocol):
+ *  - RUN      - Start normal sampling mode.
+ *  - STOP     - Stop sampling, enter idle mode.
+ *  - SN?      - Request serial number.
+ *  - SITE?    - Request the site (sensor) address.
+ *  - DIST?    - Request distance limits.
+ *  - DISTDEF  - Reset distance limits to the FAA defaults.
+ *  - DISTx,yyyy - Set distance limit x (0=overhead, 1=vicinity, 2=near distant, 3=far distant) to yyyy decametres.
+ *  - R?       - Recognised, but the self-test message is not implemented (console message only).
  *
- *           Warning levels:
- *             0 - No warning: No thunderstorm activity
- *             1 - Warning: Charged precipitation or distant flash (10-30 NM)
- *             2 - Alert: Strong electric field or vicinity flash (5-10 NM)
- *             3 - Severe Alert: Overhead flash (<5 NM)
+ * Commands listed in the Biral manual that are not implemented: PV?, RTC?, LOCAL?, LEVEL?, RELAY?, HYST?, W?, DOSITE, RST.
  *
- * Usage:    use case ' flash <file_path> <serial_port_location> <baud_rate> <RS422|RS485> The serial port currently must match /dev/tty(S|USB)[0-9]+
- * 	         use case ' flash <file_path> // The serial port, baud rate, and mode will be set to  defaults /dev/ttyUSB0, and B9600
- *			 use case ' flash <(socat - TCP:lightningdata.com:8080,forever,intervall=10) <serial_port_location> <baud_rate> <RS422|RS485> // in the event we use external data
- *           Serial port must match pattern: /dev/tty(S|USB)[0-9]+
+ * Output format (DATA message transmitted every 2 seconds):
+ * @code
+ * DATA:,ID,DDMMYY,HHMMSS,A,B,CC,DDDDD,flash1,flash2,flash3,flash4
+ * @endcode
+ *  - ID    - Sensor identification (01-99).
+ *  - A     - Number of flashes detected (0-4).
+ *  - B     - Warning indicator (0=None, 1=Warning, 2=Alert, 3=Severe).
+ *  - CC    - Warning flags (corona, charged precipitation, lightning proximity).
+ *  - DDDDD - Self-test flags (antenna status, faults).
+ *  - Each flash: DDMMYY,HHMMSS,CCC,XXXXX,XXX (time, centisec, distance decametres, bearing degrees).
+ *
+ * Warning levels:
+ *  - 0 - No warning: no thunderstorm activity.
+ *  - 1 - Warning: charged precipitation or distant flash (10-30 NM).
+ *  - 2 - Alert: strong electric field or vicinity flash (5-10 NM).
+ *  - 3 - Severe Alert: overhead flash (\<5 NM).
+ *
+ * Usage:
+ *  - `btd300 \<file_path\> \<serial_port_location\> \<baud_rate\> \<RS422|RS485|RS232\>`
+ *  - `btd300 \<file_path\>` (the serial port, baud rate and mode default to /dev/ttyUSB0, B9600 and RS485).
+ *  - `btd300 <(socat - TCP:lightningdata.com:8080,forever,interval=10) \<serial_port_location\> \<baud_rate\> \<RS422|RS485\>`
+ *    when external data is used.
+ *  - The serial port must match the pattern checked by is_valid_tty() (see serial_utils.c).
  *
  * Sensor:   Biral BTD-300 Thunderstorm Detector
- *           - Standalone lightning detection and thunderstorm warning system
- *           - Technology: quasi-electrostatic field sensing (1-47 Hz)
- *           - Detection range: 0-83 km (0-45 nautical miles)
- *           - Flash types: Cloud-to-ground (CG), intra-cloud (IC), cloud-to-cloud (CC)
- *           - Detection efficiency: >95% for single flash, 99% for 2+ flashes within 56 km
- *           - Range accuracy: ±3 NM (0-10 NM), ±5.5 NM (10-45 NM)
- *           - False alarm rate: <2%
- *           - Additional sensing: charged precipitation, strong electric field detection
- *           - Corona initiator spikes for overhead thunderstorm development warning
- *           - Optional direction finder module (bearing to nearest degree)
- *           - Update period: 2 seconds
- *           - Maximum flash rate: 120 flashes per minute
- *           - Operating temperature: -55°C to +60°C
- *           - Output: RS-422 (default) or Ethernet
- *           - Default baud rate: 9600
- *           - Optional relay outputs (3x) for warning/alert/severe alert
+ *  - Standalone lightning detection and thunderstorm warning system.
+ *  - Technology: quasi-electrostatic field sensing (1-47 Hz).
+ *  - Detection range: 0-83 km (0-45 nautical miles).
+ *  - Flash types: Cloud-to-ground (CG), intra-cloud (IC), cloud-to-cloud (CC).
+ *  - Detection efficiency: >95% for single flash, 99% for 2+ flashes within 56 km.
+ *  - Range accuracy: +/-3 NM (0-10 NM), +/-5.5 NM (10-45 NM).
+ *  - False alarm rate: \<2%.
+ *  - Additional sensing: charged precipitation, strong electric field detection.
+ *  - Corona initiator spikes for overhead thunderstorm development warning.
+ *  - Optional direction finder module (bearing to nearest degree).
+ *  - Update period: 2 seconds. Maximum flash rate: 120 flashes per minute.
+ *  - Operating temperature: -55 to +60 degrees C.
+ *  - Output: RS-422 (default) or Ethernet. Default baud rate: 9600.
+ *  - Optional relay outputs (3x) for warning/alert/severe alert.
  *
  * Mods:
- *
+ *  - 21/12/2026 v1.1 terminate is now atomic_bool (kill_flag removed, it was never read); sender re-checks
+ *    terminate under the lock; receiver handles EINTR and backs off on read errors; parse_message no longer
+ *    reads uninitialised date/time buffers; pthread_create errors report strerror(rc); Doxygen comments.
  */
 
 #include <stdio.h>
@@ -79,6 +79,7 @@
 #include <termios.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <time.h>
 #include <ctype.h>
 #include <poll.h>
@@ -87,13 +88,14 @@
 #include "file_utils.h"
 #include "btd300_utils.h"
 
-#define SERIAL_PORT "/dev/ttyUSB0"   // Adjust as needed, main has logic to take arguments for a new location
-#define BAUD_RATE   B9600	     // Adjust as needed, main has logic to take arguments for a new baud rate
-#define MAX_LINE_LENGTH 1024
-#define MAX_CMD_LENGTH 256
-#define MAX_MSG_LENGTH 512
-#define CPU_WAIT_USEC 10000
+#define SERIAL_PORT "/dev/ttyUSB0"   ///< Default serial port, main has logic to take arguments for a new location.
+#define BAUD_RATE   B9600	     ///< Default baud rate, main has logic to take arguments for a new baud rate.
+#define MAX_LINE_LENGTH 1024 ///< Maximum length of a data line.
+#define MAX_CMD_LENGTH 256   ///< Maximum length of a received command line.
+#define MAX_MSG_LENGTH 512   ///< Maximum length of an outgoing message.
+#define CPU_WAIT_USEC 10000  ///< Receiver idle sleep, avoids a busy loop when no data is waiting.
 
+/// @cond INTERNAL
 #define DEBUG_MODE // Comment this line out to disable all debug prints
 
 #ifdef DEBUG_MODE
@@ -101,51 +103,50 @@
 #else
     #define DEBUG_PRINT(fmt, ...) // Becomes empty space during compilation
 #endif
+/// @endcond
 
 
-FILE *file_ptr = NULL; // Global File pointer
-char *file_path = NULL; // path to file
+FILE *file_ptr = NULL; ///< Global file pointer to the data file.
+char *file_path = NULL; ///< Path to the data file.
 
 // Shared state
-volatile sig_atomic_t terminate = 0;
-volatile sig_atomic_t kill_flag = 0;
+atomic_bool terminate = false; ///< Set to true to ask every thread to finish.
 
-int serial_fd = -1;
-const char *program_name = "unknown";
+int serial_fd = -1;                    ///< File descriptor of the open serial port.
+const char *program_name = "unknown";  ///< argv[0], used in console error messages.
 
-// This needs to be freed upon exit.
-BTD300_sensor *sensor_one = NULL; // Global pointer to struct for skyvue8 sensor .
+/// The emulated sensor. Allocated by init_BTD300_sensor(), freed in cleanup_and_exit().
+BTD300_sensor *sensor_one = NULL;
 
 // Synchronization primitives
-static pthread_mutex_t file_mutex = PTHREAD_MUTEX_INITIALIZER; // protects file_ptr / file access
-static pthread_mutex_t sensor_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t  sensor_cond; // Moved initialization down to main, to change REALTIME Clock to MONOTONIC.
+static pthread_mutex_t file_mutex = PTHREAD_MUTEX_INITIALIZER; ///< Protects file_ptr / file access.
+static pthread_mutex_t sensor_mutex = PTHREAD_MUTEX_INITIALIZER; ///< Protects sensor_one and its mode.
+static pthread_cond_t  sensor_cond; ///< Wakes the sender thread. Initialised in main, so it can use CLOCK_MONOTONIC.
 
-// Global pointers to receiver and sender threads.
-pthread_t recv_thread, send_thread, sig_thread;
+pthread_t recv_thread; ///< Receiver thread handle.
+pthread_t send_thread; ///< Sender thread handle.
+pthread_t sig_thread;  ///< Signal thread handle.
 
-bool recv_thread_created = false;
-bool sig_thread_created = false;
-bool send_thread_created = false;
+bool recv_thread_created = false; ///< True once recv_thread has been created.
+bool sig_thread_created = false;  ///< True once sig_thread has been created.
+bool send_thread_created = false; ///< True once send_thread has been created.
 
-bool sensor_cond_init = false;
+bool sensor_cond_init = false; ///< True once sensor_cond has been initialised.
+
 /**
- * Name:         cleanup_and_exit
- * Purpose:      helper function to cleanup sensors, and arrays.
- * Arguments:    exit_code, the exit code to send on close.
+ * @brief Stops all threads, releases every resource and exits the program.
  *
- * Output:       None.
- * Modifies:     Frees, sensors, sensor_map, closes file descriptors, and serial devices.
- * Returns:      None.
- * Assumptions:
+ * @param[in] exit_code The exit code handed to exit().
  *
- * Bugs:         None known.
- * Notes:
+ * Sets terminate and wakes the sender thread, joins the receiver, sender and signal threads, destroys the mutexes and
+ * condition variable, frees the sensor, closes the serial port and data file, and cleans up the console and serial helpers.
+ *
+ * @note Does not return.
  */
 void cleanup_and_exit(int exit_code) {
 	pthread_mutex_lock(&sensor_mutex);
-    terminate = 1;
-	if (sensor_cond_init) pthread_cond_broadcast(&sensor_cond);
+    atomic_store(&terminate, true);
+	if (sensor_cond_init) pthread_cond_broadcast(&sensor_cond); // Broadcast under the lock, or the sender can miss it.
     pthread_mutex_unlock(&sensor_mutex);
 
 	if (recv_thread_created) {
@@ -186,35 +187,34 @@ void cleanup_and_exit(int exit_code) {
 
 
 /**
- * Name:         parse_message
- * Purpose:      Tokenizes a space-delimited sensor string and populates a ParsedMessage struct.
- * Arguments:    msg: the raw input string to be parsed (modified by strtok_r).
- * 				 p_message: pointer to the struct where parsed data will be stored.
+ * @brief Tokenizes a comma-delimited data line and populates a ParsedMessage struct.
  *
- * Output:       None (internal debug prints to console only).
- * Modifies:     p_message: overwrites with new data.
- * 				 msg: the input string is modified (nulls inserted by strtok_r).
- * Returns:      None
- * Assumptions:  msg is a valid space-delimited string matching the sensor protocol.
- *               p_message has been allocated by the caller.
+ * @param[in,out] msg The raw line to parse. It is modified by strtok_r().
+ * @param[out] p_message The struct that receives the parsed values. It is zeroed first.
  *
- * Bugs:         None known.
- * Notes:        Uses a local macro NEXT_T to sequence through 32 expected fields.
- *               Ensures string fields (METAR, BLM) are safely null-terminated.
+ * The line has the format:
+ * @code
+ * DATA:,01,131125,142809,0,0,00,OOOOO,000000,000000,000,00000,000,...(4 flash groups)
+ * @endcode
+ * Flash groups are only read for as many flashes as number_of_flashes (capped at MAX_FLASHES) reports, as the rest of the line is zeros.
+ *
+ * @note Date and time buffers start as "000000", so a line with missing fields yields a defined epoch instead of reading uninitialised memory.
  */
 void parse_message(char *msg, ParsedMessage *p_message) {
 	memset(p_message, 0, sizeof(ParsedMessage)); // zero out the ParsedMessage struct.
 	char *saveptr; // Our place keeper in the msg string.
 	char *token; // Where we temporarily store each token.
-	char temp_date_holder[DATE_STRING];
-	char temp_time_holder[TIME_STRING];
+	char temp_date_holder[DATE_STRING] = "000000"; // Initialised, a short line must not leave these uninitialised.
+	char temp_time_holder[TIME_STRING] = "000000";
 	// These are pulled from a text file in this format:
 	// DATA:,01,131125,142809,0,0,00,OOOOO,000000,000000,000,00000,000,000000,000000,000,00000,000,000000,000000,000,00000,000,000000,000000,000,00000,000
 	if ((token = strtok_r(msg, ",", &saveptr))) {
         strncpy(p_message->data_header, token, MAX_HEADER_STR - 1); // Capture the message header 'DATA:' ** We could discard this.
         p_message->data_header[MAX_HEADER_STR - 1] = '\0';
     }
+   	/// @cond INTERNAL
    	#define NEXT_T strtok_r(NULL, ",", &saveptr) // Small macro to keep the code below cleaner.
+   	/// @endcond
    	if ((token = NEXT_T)) p_message->site_id = (uint8_t)atoi(token); // Set site ID.
    	if ((token = NEXT_T)) {
 		strncpy(temp_date_holder, token, DATE_STRING - 1);
@@ -297,22 +297,18 @@ void parse_message(char *msg, ParsedMessage *p_message) {
 	   	if ((token = NEXT_T)) p_message->distance_of_flash_four = (uint16_t)atoi(token); // Distance of Flash four.
 	   	if ((token = NEXT_T)) p_message->direction_of_flash_four = (uint16_t)atoi(token); // Direction of Flash four.
 	}
-	end_flashes:
+	end_flashes: ;
 	#undef NEXT_T
 }
 
-/*
- * Name:         process_and_send
- * Purpose:      Parse a data line, format the message string, and send.
- * Arguments:    msg: Pointer to the ParsedMessage struct containing the data stripped from the file/buffer.
+/**
+ * @brief Formats a parsed message with the current date and time, and writes it to the serial port.
  *
- * Output:       Prints the formatted sensor message to serial.
- * Modifies:     None.
- * Returns:      None.
- * Assumptions:  sensor is initialized, and the msg has data fields filled.
+ * @param[in] msg The parsed data line. If NULL, nothing is sent.
  *
- * Bugs:         None known.
- * Notes:
+ * The message and each flash time are re-stamped relative to the current UTC time, keeping the original gaps between the flashes.
+ *
+ * @pre The serial port is open and msg has been filled in by parse_message().
  */
 void process_and_send(ParsedMessage *msg) {
 	if (msg == NULL) return;
@@ -368,19 +364,15 @@ void process_and_send(ParsedMessage *msg) {
 									msg->direction_of_flash_four);	// Direction in degrees of Flash 4
 }
 
-/*
- * Name:         parse_command
- * Purpose:      Translates a received string to command enum.
- * Arguments:    buf: the string to translate to a command enum.
- * 				 cmd: the ParsedMessage struct to store values in.
+/**
+ * @brief Translates a received string into a command.
  *
- * Output:       None.
- * Modifies:     None.
- * Returns:      returns an enum representing the correct command, or Unknown Command as the default.
- * Assumptions:  The string recieved is a string and should be able to translate to one of the commands.
+ * @param[in] buf The received command string.
+ * @param[out] cmd The ParsedCommand to fill in (type and raw_params).
+ * @return The CommandType, or CMD_UNKNOWN if nothing matched or an argument is NULL.
  *
- * Bugs:         None known.
- * Notes:
+ * Matching is case-insensitive and by prefix against cmd_table, the character after the name must be end of string, a letter, a digit or '?'.
+ * Anything after the command name (leading spaces removed) is stored in cmd->raw_params, up to the end of the line.
  */
 CommandType parse_command(const char *buf, ParsedCommand *cmd) {
     if (buf == NULL || cmd == NULL) return CMD_UNKNOWN;
@@ -417,19 +409,13 @@ CommandType parse_command(const char *buf, ParsedCommand *cmd) {
 }
 
 
-/*
- * Name:         handle_command
- * Purpose:      Handle each command and send response on serial.
- * Arguments:    cmd: the command enum we want to handle.
- *		 buf: the original command string recieved to pass back as required.
+/**
+ * @brief Handles one command and sends the response on the serial port.
  *
- * Output:       Prints to serial port the requsite response to the command.
- * Modifies:     None.
- * Returns:      None.
- * Assumptions:  None.
+ * @param[in] cmd The command type to handle.
+ * @param[in,out] p_cmd The parsed command, its raw_params are modified by strtok_r() for CMD_DIST.
  *
- * Bugs:         None known.
- * Notes:
+ * @pre The caller holds sensor_mutex.
  */
 void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
 	 switch (cmd) {
@@ -455,9 +441,9 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
 				safe_serial_write(serial_fd, "%hhu\r\n", sensor_one->address);
 			break;
 		case CMD_SELF_TEST:
-			safe_console_error("%s: Invalid sensor ID: %s\n", program_name, strerror(errno));
+			safe_console_error("%s: R? (self test message) is not implemented\n", program_name);
 			break;
-		case CMD_DIST:
+		case CMD_DIST: {
 			DEBUG_PRINT("DIST Command Received with these params: %s\n", p_cmd->raw_params);
 			char *saveptr; // Our place keeper in the msg string.
 			char *token; // Where we temporarily store each token.
@@ -489,6 +475,7 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
 			} // TODO: Enter a handler for a null token.
 
 			break;
+		}
 		case CMD_GET_SER:
             safe_serial_write(serial_fd, "%s\r\n", sensor_one->serial_number);
 			break;
@@ -504,19 +491,13 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
 
 // ---------------- Threads ----------------
 
-/*
- * Name:         signal_thread
- * Purpose:      Captures any kill signals, and sets volitile bool 'terminate' and 'kill_flag' to true,
-				 allowing the while loop to break, and threads to join.
- * Arguments:    None
+/**
+ * @brief Waits for SIGINT, SIGTERM or SIGQUIT, then sets terminate and wakes the other threads.
  *
- * Output:       None.
- * Modifies:     Changes terminate to true.
- * Returns:      None.
- * Assumptions:  Terminate is set to false.
+ * @param[in] arg Unused.
+ * @return NULL.
  *
- * Bugs:         None known.
- * Notes:        Signal handler: must do async-safe ops only (set sig_atomic_t flags)
+ * @note The signals are blocked in main() so that only this thread receives them (via sigwait).
  */
 void* signal_thread(void* arg) {
     (void)arg;
@@ -529,8 +510,7 @@ void* signal_thread(void* arg) {
 
     sigwait(&wait_set, &sig);     // Blocks until a signal arrives
 
-    terminate = 1;
-    kill_flag = 1;
+    atomic_store(&terminate, true);
 
     // Now safely wake any threads
     pthread_mutex_lock(&sensor_mutex);
@@ -540,23 +520,20 @@ void* signal_thread(void* arg) {
     return NULL;
 }
 
-/*
- * Name:         receiver_thread
- * Purpose:      thread which reads from a serial port, checks if there is data, if there is data read,
- *               it parses the string as a command, and sends the command to handle_command() function.
- * Arguments:    arg: thread arguments.
+/**
+ * @brief Reads commands from the serial port, parses them and passes them to handle_command().
  *
- * Output:       None.
- * Modifies:     None.
- * Returns:      NULL.
- * Assumptions:  serial port will have data, and that data will translate to a command.
+ * @param[in] arg Unused.
+ * @return NULL.
+ *
+ * Characters are collected until CR or LF. Over-long lines are discarded. EINTR is retried, and a hard read error backs off for 100 ms.
  */
 void* receiver_thread(void* arg) {
     (void)arg;
     char line[MAX_CMD_LENGTH];
     size_t len = 0;
 
-    while (!terminate) {
+    while (!atomic_load(&terminate)) {
         char c;
         int n = read(serial_fd, &c, 1);
         if (n > 0) {
@@ -580,8 +557,11 @@ void* receiver_thread(void* arg) {
                     	len = 0;
                   }
               }
+        } else if (n < 0 && errno == EINTR) {
+            continue; // Interrupted by a signal, just try again.
         } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
             perror("read");
+            usleep(100000); // Hard error: back off instead of spinning.
         } else {
             // no data available n == 0, avoid busy loop
             usleep(CPU_WAIT_USEC);
@@ -590,19 +570,14 @@ void* receiver_thread(void* arg) {
     return NULL;
 }
 
-/*
- * Name:         sender_thread
- * Purpose:      On continuous == 1 and assuming terminate != 1 it will get the next line from a specified file, usinf
- *               get_next_line_copy() and send that line to the serial device using safe_write_response() function every 2 seconds.
- * Arguments:    arg: thread arguments.
+/**
+ * @brief In RUN mode, sends the next data line from the file every message_interval seconds.
  *
- * Output:       Error messages if encountered, prints to serial device.
- * Modifies:     None.
- * Returns:      NULL.
- * Assumptions:  serial port will have data, and that data will translate to a command.
+ * @param[in] arg Unused.
+ * @return NULL.
  *
- * Bugs:         None known.
- * Notes:
+ * Waits on sensor_cond (with a timeout in RUN mode, indefinitely in STOP mode), checks BTD300_is_ready_to_send(), then reads
+ * the next line with get_next_line_copy(), parses it and sends it. The serial I/O is done without holding sensor_mutex.
  */
 void* sender_thread(void* arg) {
     (void)arg;
@@ -610,8 +585,13 @@ void* sender_thread(void* arg) {
 	bool should_send = false;
 	int interval = 0;
 
-    while (!terminate) {
+    while (!atomic_load(&terminate)) {
         pthread_mutex_lock(&sensor_mutex);
+
+        if (atomic_load(&terminate)) { // Re-check under the lock, a wake-up sent before we got here would be lost.
+            pthread_mutex_unlock(&sensor_mutex);
+            break;
+        }
 
 		// Determine if we should wait for a specific time or indefinitely
         if (sensor_one != NULL && sensor_one->mode == SMODE_RUN) {
@@ -628,7 +608,7 @@ void* sender_thread(void* arg) {
             pthread_cond_wait(&sensor_cond, &sensor_mutex);
         }
 
-        if (terminate) {
+        if (atomic_load(&terminate)) {
             pthread_mutex_unlock(&sensor_mutex);
             break;
         }
@@ -661,28 +641,13 @@ void* sender_thread(void* arg) {
     return NULL;
 }
 
-/*
- * Name:         Main
- * Purpose:      Main funstion, which opens up serial port, and creates a receiver and transmit threads to listen, and respond to commands
- *               over that serial port. Can take two arguments or no arguments. If changing the serial device name and baud rate, you must supply both.
- *               i.e. tmp_bp_listen <file_path> [serial_device] [baud_rate]
- *		 		 uses ternary statements to set either default values for SERIAL_PORT, and BAUD_RATE which are defined above.
- * 		 		 (condition) ? (value if true) : (value if false)
+/**
+ * @brief Program entry point: opens the serial port and runs the receiver, sender and signal threads.
  *
- * Arguments:    file_path: The location of the file we want to read from, line by line.
- *               device: the string representing the file descriptor of the serial port which should
- * 				 match the pattern ^/dev/tty(S|USB)[0-9]+$. This is tested with function is_valid_tty()
- *				 baud: the string value representing the proposed baud rate, this string is sent to get_baud_rate() which returns a speed_t value.
- *
- * Output:       Prints to stderr the appropriate error messages if encountered.
- * Modifies:     None.
- * Returns:      Returns an int 0 representing success once the program closes the fd, and joins the threads, or 1 if unable to open the serial port.
- * Assumptions:  device is a valid char * pointer and the line contains
- *               characters other than white space, and points to an FD.
- *		 		 The int provided by arguments is a valid baud rate, although B9600 is set on any errors.
- *
- * Bugs:         None known.
- * Notes:
+ * @param[in] argc Argument count.
+ * @param[in] argv argv[1] data file path; argv[2] optional serial device (checked with is_valid_tty()); argv[3] optional baud rate;
+ * argv[4] optional serial mode (RS485 by default).
+ * @return 0 on a clean shutdown, 1 on a start-up failure.
  */
 int main(int argc, char *argv[]) {
 
@@ -716,7 +681,7 @@ int main(int argc, char *argv[]) {
         safe_console_error("Failed to initialize sensor_one\n");
 	  	cleanup_and_exit(1);
     }
-    // define a signal handler, to capture kill signals and instead set our volatile bool 'terminate' to true,
+    // block the kill signals here, so the signal thread can capture them and set our atomic_bool 'terminate' to true,
     // allowing our c program, to close its loop, join threads, and close our serial device.
 	sigset_t block_set;
 	sigemptyset(&block_set);
@@ -735,22 +700,24 @@ int main(int argc, char *argv[]) {
 
 	// create the signal thread
 
-	if (pthread_create(&sig_thread, NULL, signal_thread, NULL) != 0) {
-		safe_console_error("Failed to create signal thread: %s\n", strerror(errno));
-        terminate = 1;          // <- symmetrical, but not required
+	int rc = pthread_create(&sig_thread, NULL, signal_thread, NULL); // pthread_create returns the error code, it does not set errno.
+	if (rc != 0) {
+		safe_console_error("Failed to create signal thread: %s\n", strerror(rc));
+        atomic_store(&terminate, true);
 		cleanup_and_exit(1);
 	} else sig_thread_created = true;
 
-    if (pthread_create(&recv_thread, NULL, receiver_thread, NULL) != 0) {
-        safe_console_error("Failed to create receiver thread: %s\n", strerror(errno));
-        terminate = 1;          // <- needed becaue sig_thread is running.
+    rc = pthread_create(&recv_thread, NULL, receiver_thread, NULL);
+    if (rc != 0) {
+        safe_console_error("Failed to create receiver thread: %s\n", strerror(rc));
+        atomic_store(&terminate, true); // needed because sig_thread is running.
 		cleanup_and_exit(1);
 	} else recv_thread_created = true;
 
-
-    if (pthread_create(&send_thread, NULL, sender_thread, NULL) != 0) {
-        safe_console_error("Failed to create sender thread: %s\n", strerror(errno));
-        terminate = 1;          // <- needed because recv_thread is running
+    rc = pthread_create(&send_thread, NULL, sender_thread, NULL);
+    if (rc != 0) {
+        safe_console_error("Failed to create sender thread: %s\n", strerror(rc));
+        atomic_store(&terminate, true); // needed because recv_thread is running
 		cleanup_and_exit(1);
 	} else send_thread_created = true;
 
