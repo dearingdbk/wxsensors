@@ -1,9 +1,9 @@
-/*
- * File:     dsp8100.c
- * Author:   Bruce Dearing
- * Date:     16/01/2026
- * Version:  2.0
- * Purpose:  Emulates a single Druck DPS8100 Barometric Pressure Sensor over RS-485/RS-422/USB.
+/**
+ * @file      dsp8100.c
+ * @author    Bruce Dearing
+ * @date      21/12/2026
+ * @version   2.1
+ * @brief     Emulates a single Druck DPS8100 Barometric Pressure Sensor over RS-485/RS-422/USB.
  *           Each running instance of this program is ONE sensor. To emulate several sensors,
  *           run several instances (separate serial ports, or one shared RS-485 bus with a
  *           different address for each instance).
@@ -23,61 +23,63 @@
  *               0:I      - Global identity request (network mode, returns serial number)
  *
  *             General Setup Commands:
- *               A,<interval>              - Set auto-send interval (0.01-9999 sec, 0=off)
- *               A,<format>,<interval>     - Set output format and interval
+ *               A,\<interval\>              - Set auto-send interval (0.01-9999 sec, 0=off)
+ *               A,\<format\>,\<interval\>     - Set output format and interval
  *               A,?                       - Query auto-send settings
- *               N,<address>               - Set device address (0-98, 0=direct mode)
+ *               N,\<address\>               - Set device address (0-98, 0=direct mode)
  *               N,?                       - Query device address
- *               F,<filter>                - Set filter number (0-5)
- *               F,<filter>,<prescaler>    - Set filter and measurement speed
+ *               F,\<filter\>                - Set filter number (0-5)
+ *               F,\<filter\>,\<prescaler\>    - Set filter and measurement speed
  *               F,?                       - Query filter settings
- *               U,<unit>                  - Set pressure units (0-24)
+ *               U,\<unit\>                  - Set pressure units (0-24)
  *               *U                        - Interactive - Set pressure units (0-24)
  *               U,?                       - Query pressure units
  *               *U,?                      - Query pressure units formatted.
- *               B,<wait>                  - Set global wait interval for network mode
+ *               B,\<wait\>                  - Set global wait interval for network mode
  *               B,?                       - Query wait interval
  *               X,?                       - Status check
  *
  *             PIN-Protected Commands:
- *               C,<PIN>,1,<P1>            - First calibration point
- *               C,<PIN>,2,<P2>            - Second calibration point
+ *               C,\<PIN\>,1,\<P1\>            - First calibration point
+ *               C,\<PIN\>,2,\<P2\>            - Second calibration point
  *               C,?                       - Query calibration settings
- *               H,<PIN>,<pressure>        - Change slope/span
+ *               H,\<PIN\>,\<pressure\>        - Change slope/span
  *               H,?                       - Query slope
- *               M,<PIN>,<message>         - Set user message (16 chars max)
+ *               M,\<PIN\>,\<message\>         - Set user message (16 chars max)
  *               M,?                       - Query user message
- *               O,<PIN>,<baud>,<parity>,<databits>,<stopbits>,<termchars> - Set comm settings
+ *               O,\<PIN\>,\<baud\>,\<parity\>,\<databits\>,\<stopbits\>,\<termchars\> - Set comm settings
  *               O,?                       - Query communication settings
- *               P,<old_PIN>,<new_PIN>     - Change PIN
+ *               P,\<old_PIN\>,\<new_PIN\>     - Change PIN
  *               P,?                       - Query if PIN is set
- *               S,<PIN>,<pressure>        - Set offset
- *               S,<PIN>,X                 - Clear offset
+ *               S,\<PIN\>,\<pressure\>        - Set offset
+ *               S,\<PIN\>,X                 - Clear offset
  *               S,?                       - Query offset
- *               W,<PIN>                   - Write settings to non-volatile memory
+ *               W,\<PIN\>                   - Write settings to non-volatile memory
  *
  *           Output format:
- *             Standard ASCII text: <Pressure value><CR> or <Pressure value><Units><CR>
+ *             Standard ASCII text: \<Pressure value\>\<CR\> or \<Pressure value\>\<Units\>\<CR\>
  *             Communication: 9600 baud (default), 8 data bits, 1 stop bit, no parity
- *             Line termination: <CR> or <CR><LF>
+ *             Line termination: \<CR\> or \<CR\>\<LF\>
  *
  *           Network mode:
  *             Supports addressed mode with up to 98 devices on an RS-485 bus
- *             Address format: <address>:<command>
+ *             Address format: \<address\>:\<command\>
  *             Global commands: 0:R, 0:I, 0:B (all devices respond)
  *             A command addressed to a different device is ignored by this instance.
  *
  *           Data includes: barometric pressure (mbar default), status
  *
- * Usage:    dsp8100 <file_path> [serial_port] [baud_rate] [RS232|RS422|RS485] [address] [column]
- *           dsp8100 <file_path> // Defaults: /dev/ttyUSB0, 9600 baud, RS485, address 0 (direct mode), column 1
+ * @par Usage
+ *           dsp8100 \<file_path\> [serial_port] [baud_rate] [RS232|RS422|RS485] [address] [column]
+ *           dsp8100 \<file_path\> // Defaults: /dev/ttyUSB0, 9600 baud, RS485, address 0 (direct mode), column 1
  *
  *           The data file holds one reading per line. The pressure is taken from the comma separated
  *           field given by [column] (1 = first field, the default), any other fields on the line are
  *           ignored. This lets several instances share one multi-column file, each reading its own
  *           column. One line is consumed for every reading sent (R, *R, or an auto-send message).
  *
- * Sensor:   Druck DPS8100 Barometric Pressure Sensor
+ * @par Sensor
+ *           Druck DPS8100 Barometric Pressure Sensor
  *           - TERPS (Trench Etched Resonant Pressure Sensor) technology
  *           - Digital pressure output with microprocessor
  *           - Pressure range: 600-1100 mbar (typical barometric range)
@@ -94,7 +96,7 @@
  *           - Available pressure units: 25 different units (mbar, Pa, kPa, psi, inHg, etc.)
  *           - Non-volatile memory: Stores configuration, calibration, user message
  *
- * Note:     DPS models have integrated microprocessor and provide digital pressure output only.
+ * @note      DPS models have integrated microprocessor and provide digital pressure output only.
  *           RPS models provide raw frequency + diode voltage requiring external calculation.
  *           Temperature is used internally for compensation but not output by DPS models.
  *
@@ -104,10 +106,17 @@
  *           - QFF: Local station pressure reduced to mean sea level
  *           - MSL: Mean sea level pressure
  *
- * Mods:     15/12/2026 - Reworked to emulate one sensor per instance (removed sensor_two,
+ * @par Modification history
+ *           15/12/2026 - Reworked to emulate one sensor per instance (removed sensor_two,
  *                        sensor_three, sensor_map and address reassignment), restructured to
  *                        match the other sensor programs (ptb330, tss928), added optional
  *                        [address] and [column] arguments.
+ *           18/12/2026 - terminate is now an atomic_bool (atomic_store()/atomic_load()).
+ *           21/12/2026 - Review fixes: A,\<format\>,\<interval\> and B,\<wait\> are range checked (they wrapped when
+ *                        stored in uint8_t/uint16_t, so A,261,1 became format 5), auto-send intervals below
+ *                        0.01 s are rejected (A,0.005 flooded the port), N,? and *N,? now reply, auto-send
+ *                        output uses %.3f like R (it printed 1013.299988), receiver backs off on a read
+ *                        error, pthread_create() errors are reported from its return code, Doxygen comments.
  *
  */
 
@@ -122,6 +131,7 @@
 #include <termios.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <time.h>
 #include <ctype.h>
 #include <poll.h>
@@ -130,70 +140,72 @@
 #include "console_utils.h"
 #include "file_utils.h"
 
-#define SERIAL_PORT "/dev/ttyUSB0"   // Adjust as needed, main has logic to take arguments for a new location
-#define BAUD_RATE   B9600	     // Adjust as needed, main has logic to take arguments for a new baud rate
-#define MAX_CMD_LENGTH 256
-#define CPU_WAIT_USEC 10000
-#define MAX_FORMAT_NUM 12
-#define MIN_TRANS_INTERVAL 0.0f
-#define MAX_TRANS_INTERVAL 9999.0f
-#define MAX_DEVICE_ADDRESS 98
-#define MAX_DATA_COLUMN 32
-#define MAX_UNIT_TYPE 24
-#define NSEC_PER_SEC 1000000000L
-#define DEADLINE_GUARD_NSEC 1000L // 1 us, ensures dsp8100_is_ready_to_send() sees the whole interval elapsed after a timed wait.
+#define SERIAL_PORT "/dev/ttyUSB0"   ///< Default serial port, main() takes an argument to change it.
+#define BAUD_RATE   B9600            ///< Default baud rate, main() takes an argument to change it.
+#define MAX_CMD_LENGTH 256           ///< Longest command line accepted, in characters.
+#define CPU_WAIT_USEC 10000          ///< Receiver sleep when the port has no data, in microseconds.
+#define MAX_FORMAT_NUM 12            ///< Highest auto-send output format.
+#define MIN_TRANS_INTERVAL 0.0f      ///< Lowest auto-send interval, 0 = auto-send off.
+#define MIN_AUTO_INTERVAL 0.01f      ///< Smallest non-zero auto-send interval, in seconds.
+#define MAX_TRANS_INTERVAL 9999.0f   ///< Largest auto-send interval, in seconds.
+#define MAX_DEVICE_ADDRESS 98        ///< Highest bus address, 0 = direct mode.
+#define MAX_DATA_COLUMN 32           ///< Highest data column selectable on the command line.
+#define MAX_UNIT_TYPE 24             ///< Highest pressure unit code.
+#define NSEC_PER_SEC 1000000000L     ///< Nanoseconds in a second.
+#define DEADLINE_GUARD_NSEC 1000L    ///< 1 us, ensures dsp8100_is_ready_to_send() sees the whole interval elapsed after a timed wait.
 
-#define DEBUG_MODE // Comment this line out to disable all debug prints
+#define DEBUG_MODE ///< Comment this line out to disable all debug prints.
 
+/// @cond INTERNAL
 #ifdef DEBUG_MODE
     #define DEBUG_PRINT(fmt, ...) printf("DEBUG: " fmt, ##__VA_ARGS__)
 #else
     #define DEBUG_PRINT(fmt, ...) // Becomes empty space during compilation
 #endif
+/// @endcond
 
-FILE *file_ptr = NULL; // Global File pointer
-char *file_path = NULL; // path to file
+FILE *file_ptr = NULL;  ///< Data file, one reading per line. Access is guarded by file_mutex.
+char *file_path = NULL; ///< Path to the data file (points into argv).
 
-// Shared state
-volatile sig_atomic_t terminate = 0;
+/// Set to true to ask every thread to finish. Written by the signal thread and cleanup_and_exit().
+atomic_bool terminate = false;
 
-int serial_fd = -1;
-int data_column = 1; // Which comma separated field of each data line is the pressure, 1 based. Set once in main before any thread starts.
-const char *program_name = "unknown";
+int serial_fd = -1;                  ///< Open serial port, -1 when closed.
+int data_column = 1;                 ///< Which comma separated field of each data line is the pressure, 1 based. Set once in main() before any thread starts.
+const char *program_name = "unknown"; ///< argv[0], used in console messages.
 
-// This needs to be freed upon exit.
-dsp8100_sensor *sensor_one = NULL; // Global pointer to struct for the DPS8100 sensor.
+/// The emulated sensor. Allocated in main(), freed in cleanup_and_exit(). Guarded by sensor_mutex.
+dsp8100_sensor *sensor_one = NULL;
 
 // Synchronization primitives
-static pthread_mutex_t file_mutex = PTHREAD_MUTEX_INITIALIZER; // protects file_ptr / file access
-static pthread_mutex_t sensor_mutex = PTHREAD_MUTEX_INITIALIZER; // protects sensor_one
-static pthread_cond_t  sensor_cond; // Moved initialization down to main to allow for CLOCK_MONOTONIC
+static pthread_mutex_t file_mutex = PTHREAD_MUTEX_INITIALIZER;   ///< Protects file_ptr / file access.
+static pthread_mutex_t sensor_mutex = PTHREAD_MUTEX_INITIALIZER; ///< Protects sensor_one.
+static pthread_cond_t  sensor_cond;                              ///< Wakes the sender thread. Initialised in main() to allow CLOCK_MONOTONIC.
 
 // Global pointers to receiver, sender and signal threads.
-pthread_t recv_thread, send_thread, sig_thread;
+pthread_t recv_thread; ///< Receiver thread.
+pthread_t send_thread; ///< Sender thread.
+pthread_t sig_thread;  ///< Signal thread.
 
-bool recv_thread_created = false;
-bool send_thread_created = false;
-bool sig_thread_created = false;
+bool recv_thread_created = false; ///< recv_thread needs joining.
+bool send_thread_created = false; ///< send_thread needs joining.
+bool sig_thread_created = false;  ///< sig_thread needs joining.
 
-bool sensor_cond_init = false;
+bool sensor_cond_init = false;    ///< sensor_cond has been initialised.
 
-/*
- * Name:         cleanup_and_exit
- * Purpose:      helper function to cleanup the sensor, threads and file descriptors.
- * Arguments:    exit_code, the exit code to send on close.
+/**
+ * @brief Stops the threads, releases every resource and exits the program.
  *
- * Output:       None.
- * Modifies:     Frees the sensor, closes file descriptors, and serial devices.
- * Returns:      None.
- * Assumptions:
+ * Sets @ref terminate, wakes the sender thread, joins the receiver, sender and signal threads that were
+ * created, frees the sensor, closes the serial port and data file, and calls exit().
  *
- * Bugs:         None known.
- * Notes:
+ * @param[in] exit_code Exit status passed to exit().
+ *
+ * @note Safe to call from main() at any point during start-up; only the resources already created are released.
  */
 void cleanup_and_exit(int exit_code) {
     pthread_mutex_lock(&sensor_mutex);
-    terminate = 1;
+    atomic_store(&terminate, true);
     if (sensor_cond_init) pthread_cond_broadcast(&sensor_cond);
     pthread_mutex_unlock(&sensor_mutex);
 
@@ -231,19 +243,13 @@ void cleanup_and_exit(int exit_code) {
 
 // ---------------- Command handling ----------------
 
-/*
- * Name:         snapshot_sensor
- * Purpose:      Takes a copy of the sensor state under the lock, so that serial output can be
- *               built from the copy without holding sensor_mutex during I/O.
- * Arguments:    dst - destination struct for the copy.
+/**
+ * @brief Copies the sensor state under the lock.
  *
- * Output:       None.
- * Modifies:     dst.
- * Returns:      None.
- * Assumptions:  sensor_one has been initialized.
+ * Responses are built from the copy, so sensor_mutex is never held during serial I/O.
  *
- * Bugs:         None known.
- * Notes:
+ * @param[out] dst Destination struct for the copy.
+ * @pre sensor_one has been initialised.
  */
 static void snapshot_sensor(dsp8100_sensor *dst) {
     pthread_mutex_lock(&sensor_mutex);
@@ -251,21 +257,16 @@ static void snapshot_sensor(dsp8100_sensor *dst) {
     pthread_mutex_unlock(&sensor_mutex);
 }
 
-/*
- * Name:         command_is_for_sensor
- * Purpose:      Decides if a received command is meant for this sensor. On an RS-485 bus every
- *               device sees every command, only the addressed device (or all devices for a
- *               global 0: command) respond.
- * Arguments:    p_cmd - the parsed command.
+/**
+ * @brief Decides whether a received command is meant for this sensor.
  *
- * Output:       None.
- * Modifies:     None.
- * Returns:      true if the command is not addressed, is a global (0:) command, or is addressed
- *               to this sensor's address; false if it is addressed to another device.
- * Assumptions:  sensor_one has been initialized.
+ * On an RS-485 bus every device sees every command; only the addressed device (or all devices for a
+ * global 0: command) respond.
  *
- * Bugs:         None known.
- * Notes:
+ * @param[in] p_cmd The parsed command.
+ * @return true if the command is not addressed, is global (0:), or is addressed to this sensor's address;
+ *         false if it is addressed to another device.
+ * @pre sensor_one has been initialised.
  */
 static bool command_is_for_sensor(const ParsedCommand *p_cmd) {
     if (!p_cmd->is_addressed || p_cmd->address == 0) return true;
@@ -276,21 +277,15 @@ static bool command_is_for_sensor(const ParsedCommand *p_cmd) {
     return mine;
 }
 
-/*
- * Name:         update_pressure_from_file
- * Purpose:      Reads the next line of the data file and stores the field selected by data_column
- *               as the sensor's current pressure.
- * Arguments:    None.
+/**
+ * @brief Reads the next data line and stores the selected field as the current pressure.
  *
- * Output:       None.
- * Modifies:     sensor_one->current_pressure.
- * Returns:      None.
- * Assumptions:  file_ptr is open, sensor_one has been initialized.
+ * The field is chosen by @ref data_column (1 = first comma separated field); any other fields on the line are ignored.
  *
- * Bugs:         None known.
- * Notes:        If the file can't supply a line the last known reading is kept. A line where the
- *               selected field is missing or isn't a number sets the pressure to zero.
- *               Other comma separated fields on the line are ignored.
+ * @pre file_ptr is open and sensor_one has been initialised.
+ * @post sensor_one->current_pressure is updated.
+ * @note If the file cannot supply a line the last reading is kept. A line where the selected field is
+ *       missing or not a number sets the pressure to zero.
  */
 static void update_pressure_from_file(void) {
     char *line = get_next_line_copy(file_ptr, &file_mutex);
@@ -315,18 +310,12 @@ static void update_pressure_from_file(void) {
     pthread_mutex_unlock(&sensor_mutex);
 }
 
-/*
- * Name:         information_print_f
- * Purpose:      helper function to print response to '*I' command.
- * Arguments:    s a pointer to a dsp8100_sensor (normally a local copy) to read the data from.
+/**
+ * @brief Sends the response to the "*I" (formatted identity) command.
  *
- * Output:       Prints to serial device the sensor information.
- * Modifies:     None.
- * Returns:      None.
- * Assumptions:
+ * @param[in] s Sensor (normally a local copy) to read the data from. Nothing is sent if NULL.
  *
- * Bugs:         None known.
- * Notes:
+ * @note Writes to the serial port with safe_serial_write().
  */
 void information_print_f(const dsp8100_sensor *s) {
     if (s != NULL) {
@@ -371,18 +360,12 @@ void information_print_f(const dsp8100_sensor *s) {
     }
 }
 
-/*
- * Name:         information_print
- * Purpose:      helper function to print response to 'I' command.
- * Arguments:    s a pointer to a dsp8100_sensor (normally a local copy) to read the data from.
+/**
+ * @brief Sends the response to the "I" (identity) command.
  *
- * Output:       Prints to serial device the sensor information.
- * Modifies:     None.
- * Returns:      None.
- * Assumptions:
+ * @param[in] s Sensor (normally a local copy) to read the data from. Nothing is sent if NULL.
  *
- * Bugs:         None known.
- * Notes:
+ * @note Writes to the serial port with safe_serial_write().
  */
 void information_print(const dsp8100_sensor *s) {
     if (s != NULL) {
@@ -409,20 +392,17 @@ void information_print(const dsp8100_sensor *s) {
     }
 }
 
-/*
- * Name:         parse_command
- * Purpose:      Translates a received string to command enum.
- * Arguments:    buf: the string to translate to a command enum.
- *               p_cmd: a ParsedCommand struct that can hold values to pass to handle_command().
+/**
+ * @brief Translates a received string into a command type.
  *
- * Output:       None.
- * Modifies:     Sets all values of p_cmd to zero on call.
- * Returns:      returns an enum representing the correct command, or Unknown Command as the default.
- * Assumptions:  The string recieved is a string and should be able to translate to one of the commands.
+ * Handles the optional leading "*" (formatted), the optional "\<addr\>:" prefix, the command letter and its
+ * payload. The address and the N and U parameters are range checked here so they cannot wrap when stored
+ * in the uint8_t fields of ParsedCommand; A and B values are checked the same way.
  *
- * Bugs:         None known.
- * Notes:        Addresses and the N and U parameters are range checked here, so they can't wrap
- *               when stored in the uint8_t fields of ParsedCommand.
+ * @param[in]  buf   The received line, NUL terminated.
+ * @param[out] p_cmd Cleared on entry, then filled with the address, flags and parameters.
+ * @return The matching CommandType, or CMD_UNKNOWN / CMD_BAD_CMD / CMD_NULL_PARAM / CMD_BAD_VALUE / CMD_BAD_FMT
+ *         for lines that are not a valid command.
  */
 CommandType parse_command(const char *buf, ParsedCommand *p_cmd) {
     if (buf == NULL || p_cmd == NULL) return CMD_UNKNOWN;
@@ -485,10 +465,12 @@ CommandType parse_command(const char *buf, ParsedCommand *p_cmd) {
                     return p_cmd->is_formatted ? CMD_A_FORMATTED : CMD_A_QUERY;
                 } else {
                     // Parse interval and optional format
-                    if (sscanf(payload, "%hhu,%f",
-                               &p_cmd->params.auto_send.format,
+                    unsigned int format_num = 0; // Scanned wide, a uint8_t would wrap i.e. 261 would become 5.
+                    if (sscanf(payload, "%u,%f",
+                               &format_num,
                                &p_cmd->params.auto_send.interval) == 2) {
-                        // Both values were scanned in, nothing else to do here.
+                        if (format_num > MAX_FORMAT_NUM) return CMD_BAD_VALUE;
+                        p_cmd->params.auto_send.format = (uint8_t)format_num;
                     } else {
                         p_cmd->params.auto_send.format = 1;  // default
                         if (sscanf(payload, "%f", &p_cmd->params.auto_send.interval) == 1) {
@@ -504,7 +486,9 @@ CommandType parse_command(const char *buf, ParsedCommand *p_cmd) {
                 if (*payload == '?') {
                     return CMD_B_QUERY;
                 } else {
-                    p_cmd->params.bus_wait.wait_interval = atoi(payload); // update the wait interval.
+                    long wait = strtol(payload, NULL, 10); // Converted wide, a uint16_t would wrap.
+                    if (wait < 0 || wait > UINT16_MAX) return CMD_BAD_VALUE;
+                    p_cmd->params.bus_wait.wait_interval = (uint16_t)wait; // update the wait interval.
                     return CMD_B_SET;
                 }
                 break;
@@ -570,20 +554,14 @@ CommandType parse_command(const char *buf, ParsedCommand *p_cmd) {
 }
 
 
-/*
- * Name:         handle_command
- * Purpose:      Handle each command and send response on serial.
- * Arguments:    cmd: the command enum we want to handle.
- *               p_cmd: the parsed command, holding the address and any parameters.
+/**
+ * @brief Acts on a parsed command and sends the response on the serial port.
  *
- * Output:       Prints to serial port the requsite response to the command.
- * Modifies:     The sensor settings, for the commands which change them.
- * Returns:      None.
- * Assumptions:  None.
+ * @param[in] cmd   The command type returned by parse_command().
+ * @param[in] p_cmd The parsed command, holding the address and any parameters.
  *
- * Bugs:         None known.
- * Notes:        Commands addressed to another device are ignored. sensor_mutex is only held
- *               while sensor state is read or changed, never during serial I/O.
+ * @note Commands addressed to another device are ignored. sensor_mutex is only held while sensor state
+ *       is read or changed, never during serial I/O.
  */
 void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
     dsp8100_sensor snap; // Local copy of the sensor, used to build responses outside the lock.
@@ -597,7 +575,8 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
         case CMD_A_SET:
             if (p_cmd->params.auto_send.format <= MAX_FORMAT_NUM &&
                 p_cmd->params.auto_send.interval >= MIN_TRANS_INTERVAL &&
-                p_cmd->params.auto_send.interval <= MAX_TRANS_INTERVAL) {
+                p_cmd->params.auto_send.interval <= MAX_TRANS_INTERVAL &&
+                (p_cmd->params.auto_send.interval == 0.0f || p_cmd->params.auto_send.interval >= MIN_AUTO_INTERVAL)) {
                 pthread_mutex_lock(&sensor_mutex);
                 sensor_one->output_format = p_cmd->params.auto_send.format;
                 sensor_one->transmission_interval = p_cmd->params.auto_send.interval;
@@ -674,9 +653,13 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
             if (bad_cmd) safe_serial_write(serial_fd, "ERROR !004 Bad Command\r\n");
             break;
         }
-        case CMD_N_QUERY:
+        case CMD_N_QUERY: // <SPACE>N,?<CR>
+            snapshot_sensor(&snap);
+            safe_serial_write(serial_fd, "%d\r", snap.device_address);
             break;
-        case CMD_N_FORMATTED:
+        case CMD_N_FORMATTED: // <SPACE>*N,?<CR>
+            snapshot_sensor(&snap);
+            safe_serial_write(serial_fd, "Address = %d\r", snap.device_address);
             break;
         case CMD_N_LONG: {
             const char *error_msg = NULL;
@@ -791,19 +774,14 @@ void handle_command(CommandType cmd, ParsedCommand *p_cmd) {
 
 // ---------------- Threads ----------------
 
-/*
- * Name:         signal_thread
- * Purpose:      Captures any kill signals, and sets volitile bool 'terminate' to true,
-                 allowing the while loop to break, and threads to join.
- * Arguments:    None
+/**
+ * @brief Waits for SIGINT, SIGTERM or SIGQUIT and starts an orderly shutdown.
  *
- * Output:       None.
- * Modifies:     Changes terminate to true.
- * Returns:      None.
- * Assumptions:  Terminate is set to false.
+ * Sets @ref terminate and wakes the sender thread so every thread can leave its loop and be joined.
  *
- * Bugs:         None known.
- * Notes:        Signal handler: must do async-safe ops only (set sig_atomic_t flags)
+ * @param[in] arg Unused.
+ * @return NULL.
+ * @note The signals are blocked in main() before any thread is created, so sigwait() receives them.
  */
 void* signal_thread(void* arg) {
     (void)arg;
@@ -816,7 +794,7 @@ void* signal_thread(void* arg) {
 
     sigwait(&wait_set, &sig);     // Blocks until a signal arrives
 
-    terminate = 1;
+    atomic_store(&terminate, true);
 
     // Now safely wake any threads
     pthread_mutex_lock(&sensor_mutex);
@@ -826,26 +804,21 @@ void* signal_thread(void* arg) {
     return NULL;
 }
 
-/*
- * Name:         receiver_thread
- * Purpose:      thread which reads from a serial port, checks if there is data, if there is data read,
- *               it parses the string as a command, and sends the command to handle_command() function.
- * Arguments:    arg: thread arguments.
+/**
+ * @brief Reads the serial port, assembles lines and runs each as a command.
  *
- * Output:       None.
- * Modifies:     None.
- * Returns:      NULL.
- * Assumptions:  serial port will have data, and that data will translate to a command.
+ * Each CR or LF terminated line is passed to parse_command() and then handle_command(). Lines longer than
+ * the buffer are dropped. Backs off briefly when the port has no data or reports a read error.
  *
- * Bugs:         None known.
- * Notes:
+ * @param[in] arg Unused.
+ * @return NULL when @ref terminate is set.
  */
 void* receiver_thread(void* arg) {
     (void)arg;
     char line[MAX_CMD_LENGTH];
     size_t len = 0;
 
-    while (!terminate) {
+    while (!atomic_load(&terminate)) {
         char c;
         int n = read(serial_fd, &c, 1);
         if (n > 0) {
@@ -855,6 +828,7 @@ void* receiver_thread(void* arg) {
 
                     ParsedCommand local_cmd;
                     CommandType cmd_type = parse_command(line, &local_cmd);
+                    local_cmd.type = cmd_type;
 
                     handle_command(cmd_type, &local_cmd); // handle received command here.
                     len = 0;
@@ -867,8 +841,9 @@ void* receiver_thread(void* arg) {
                     len = 0;
                 }
             }
-        } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+        } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
             safe_console_error("%s: read: %s\n", program_name, strerror(errno));
+            usleep(100000); // Hard error: back off instead of spinning.
         } else {
             // no data available n == 0, avoid busy loop
             usleep(CPU_WAIT_USEC);
@@ -877,34 +852,26 @@ void* receiver_thread(void* arg) {
     return NULL;
 }
 
-/*
- * Name:         sender_thread
- * Purpose:      While auto-send is on (transmission_interval > 0) and assuming terminate != 1, it sleeps until
- *               the next transmission is due, reads the next line of the data file using get_next_line_copy(),
- *               and sends that pressure to the serial device.
- * Arguments:    arg: thread arguments.
+/**
+ * @brief Sends a pressure reading every transmission interval while auto-send is on.
  *
- * Output:       Error messages if encountered, prints to serial device.
- * Modifies:     sensor_one->last_send_time, sensor_one->current_pressure.
- * Returns:      NULL.
- * Assumptions:  serial port will have data, and that data will translate to a command.
+ * The wait deadline is built from last_send_time plus the (fractional) interval, so intervals as small as
+ * 0.01 s work. With auto-send off the thread sleeps until the receiver thread signals a change.
+ * last_send_time is stamped when the decision to send is made, so file and serial I/O time does not
+ * stretch the interval. A data line is only consumed when a reading is really sent.
  *
- * Bugs:         None known.
- * Notes:        The transmission interval can be as small as 0.01 s, so the wait deadline is built from
- *               last_send_time plus the (fractional) interval, instead of whole seconds. With auto-send
- *               off the thread sleeps until the receiver thread signals a change.
- *               last_send_time is stamped when the decision to send is made, so the time spent on file
- *               and serial I/O doesn't stretch the interval.
+ * @param[in] arg Unused.
+ * @return NULL when @ref terminate is set.
  */
 void* sender_thread(void* arg) {
     (void)arg;
     struct timespec ts;
     bool should_send = false;
 
-    while (!terminate) {
+    while (!atomic_load(&terminate)) {
         pthread_mutex_lock(&sensor_mutex);
 
-        if (terminate) { // Re-check under the lock, a wake-up sent before we got here would be lost.
+        if (atomic_load(&terminate)) { // Re-check under the lock, a wake-up sent before we got here would be lost.
             pthread_mutex_unlock(&sensor_mutex);
             break;
         }
@@ -928,7 +895,7 @@ void* sender_thread(void* arg) {
             pthread_cond_wait(&sensor_cond, &sensor_mutex);
         }
 
-        if (terminate) {
+        if (atomic_load(&terminate)) {
             pthread_mutex_unlock(&sensor_mutex);
             break;
         }
@@ -945,46 +912,35 @@ void* sender_thread(void* arg) {
 
             update_pressure_from_file(); // Only consume a data line when we really send, to avoid depleting the data file.
             snapshot_sensor(&local_sensor);
-            safe_serial_write(serial_fd, "%f\r\n", local_sensor.current_pressure);
+            safe_serial_write(serial_fd, "%.3f\r\n", local_sensor.current_pressure); // Same as the R command.
             fflush(NULL);  // Flush all output streams
         }
     }
     return NULL;
 }
 
-/*
- * Name:         Main
- * Purpose:      Main funstion, which opens up serial port, and creates a receiver and transmit threads to listen, and respond to commands
- *               over that serial port. Takes between one and six arguments. To change the serial device name or baud rate, supply
- *               every argument before it too.
- *               i.e. dsp8100 <file_path> [serial_device] [baud_rate] [RS232|RS422|RS485] [address] [column]
- *               uses ternary statements to set either default values for SERIAL_PORT, and BAUD_RATE which are defined above.
- *               (condition) ? (value if true) : (value if false)
+/**
+ * @brief Opens the data file and serial port, starts the threads and waits for a signal.
  *
- * Arguments:    file_path: The location of the file we want to read from, line by line.
- *               device: the string representing the file descriptor of the serial port which should
- *               match the pattern ^/dev/tty(S|USB)[0-9]+$. This is tested with function is_valid_tty()
- *               baud: the string value representing the proposed baud rate, this string is sent to get_baud_rate() which returns a speed_t value.
- *               mode: RS232, RS422 or RS485, RS485 is the default.
- *               address: the sensor's device address on an RS-485 bus 0-98, 0 (the default) is direct mode.
- *               column: which comma separated field of each data line to read as the pressure, 1-32, 1 (the default) is the first.
+ * Usage: dsp8100 \<file_path\> [serial_device] [baud_rate] [RS232|RS422|RS485] [address] [column]
+ * To change an argument, supply every argument before it too.
  *
- * Output:       Prints to stderr the appropriate error messages if encountered.
- * Modifies:     None.
- * Returns:      Returns an int 0 representing success once the program closes the fd, and joins the threads, or 1 if unable to open the serial port.
- * Assumptions:  device is a valid char * pointer and the line contains
- *               characters other than white space, and points to an FD.
- *               The int provided by arguments is a valid baud rate, although B9600 is set on any errors.
- *
- * Bugs:         None known.
- * Notes:
+ * @param[in] argc Argument count.
+ * @param[in] argv Arguments: @n
+ *   file_path - data file, one reading per line. @n
+ *   serial_device - must match ^/dev/tty(S|USB|ACM|V|v|pts/)[0-9]+$ (see is_valid_tty()), default /dev/ttyUSB0. @n
+ *   baud_rate - passed to get_baud_rate(), default 9600. @n
+ *   mode - RS232, RS422 or RS485 (default). @n
+ *   address - this sensor's bus address 0-98, 0 (default) is direct mode. @n
+ *   column - which comma separated field of each data line is the pressure, 1-32, default 1.
+ * @return 0 on a clean shutdown, 1 on a bad argument or if a resource could not be opened or created.
  */
 int main(int argc, char *argv[]) {
 
     program_name = argv[0]; // Global variable to hold the program name for console errors.
 
     if (argc < 2) {
-        safe_console_error("Usage: %s <file_path> <serial_device> <baud_rate> <RS422|RS485> [address] [column]\n", argv[0]);
+        safe_console_error("Usage: %s <file_path> [serial_device] [baud_rate] [RS232|RS422|RS485] [address] [column]\n", argv[0]);
         cleanup_and_exit(1);
     }
 
@@ -1039,7 +995,7 @@ int main(int argc, char *argv[]) {
     }
     sensor_one->device_address = address; // No other thread exists yet, so no lock needed.
 
-    // define a signal handler, to capture kill signals and instead set our volatile bool 'terminate' to true,
+    // define a signal handler, to capture kill signals and instead set our atomic_bool 'terminate' to true,
     // allowing our c program, to close its loop, join threads, and close our serial device.
     sigset_t block_set;
     sigemptyset(&block_set);
@@ -1057,21 +1013,24 @@ int main(int argc, char *argv[]) {
     pthread_condattr_destroy(&attr);
 
     // create the signal thread
-    if (pthread_create(&sig_thread, NULL, signal_thread, NULL) != 0) {
-        safe_console_error("Failed to create signal thread: %s\n", strerror(errno));
-        terminate = 1;
+    int rc = pthread_create(&sig_thread, NULL, signal_thread, NULL);
+    if (rc != 0) {
+        safe_console_error("Failed to create signal thread: %s\n", strerror(rc));
+        atomic_store(&terminate, true);
         cleanup_and_exit(1);
     } else sig_thread_created = true;
 
-    if (pthread_create(&recv_thread, NULL, receiver_thread, NULL) != 0) {
-        safe_console_error("Failed to create receiver thread: %s\n", strerror(errno));
-        terminate = 1;          // <- needed because sig_thread is running.
+    rc = pthread_create(&recv_thread, NULL, receiver_thread, NULL);
+    if (rc != 0) {
+        safe_console_error("Failed to create receiver thread: %s\n", strerror(rc));
+        atomic_store(&terminate, true);          // <- needed because sig_thread is running.
         cleanup_and_exit(1);
     } else recv_thread_created = true;
 
-    if (pthread_create(&send_thread, NULL, sender_thread, NULL) != 0) {
-        safe_console_error("Failed to create sender thread: %s\n", strerror(errno));
-        terminate = 1;          // <- needed because recv_thread is running, cleanup_and_exit() joins it.
+    rc = pthread_create(&send_thread, NULL, sender_thread, NULL);
+    if (rc != 0) {
+        safe_console_error("Failed to create sender thread: %s\n", strerror(rc));
+        atomic_store(&terminate, true);          // <- needed because recv_thread is running, cleanup_and_exit() joins it.
         cleanup_and_exit(1);
     } else send_thread_created = true;
 

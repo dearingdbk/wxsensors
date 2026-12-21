@@ -1,13 +1,16 @@
-/*
- * File:     barometric_utils.c
- * Author:   Bruce Dearing
- * Date:     26/11/2025
- * Version:  1.0
- * Purpose:  Program to declare helper functions for sensor initialization for barometric sensor emulation.
+/**
+ * @file      dsp8100_utils.c
+ * @author    Bruce Dearing
+ * @date      21/12/2026
+ * @version   1.1
+ * @brief     Helper functions for the Druck DPS8100 barometric pressure sensor emulator.
  *
- * Mods:
+ * Sensor initialisation, pressure unit names and the auto-send timing check.
  *
- *
+ * @par Modification history
+ *           21/12/2026 - NULL checks in init_dsp8100_sensor() and update_message(), update_message()
+ *                        now uses the whole 16 character message field (it truncated to 15), the
+ *                        return values are documented, Doxygen comments.
  */
 
 #include <stdio.h>
@@ -22,26 +25,18 @@
 
 
 
-#define MAX_TOKENS 32
-#define DT_STRING 7
-char units_of_measure[25][50]; // Global array to hold the units of measurement available.
-double coefficients[58]; // Global array to hold K coefficients of float values.
+#define MAX_TOKENS 32 ///< Unused.
+#define DT_STRING 7   ///< Unused.
+char units_of_measure[25][50]; ///< Global array to hold the units of measurement available.
+double coefficients[58];       ///< Global array to hold K coefficients of float values.
 
 
-/*
- * Name:         init_coefficients
- * Purpose:      Initializes a global array of coefficients.
- * Arguments:    None
+/**
+ * @brief Fills the global coefficients array with the default K coefficients.
  *
- * Output:       None.
- * Modifies:     coefficients array of floats.
- * Returns:      None.
- * Assumptions:  coefficients has been allocated.
- *
- * Bugs:         None known.
- * Notes:
+ * @post coefficients[0..57] are set.
  */
-void init_coefficients() {
+void init_coefficients(void) {
     coefficients[0] = 9.173625E+02; coefficients[1] = -8.654275E-02; coefficients[2] = 3.705644E-05;
     coefficients[3] = 9.173625E+02; coefficients[4] = 9.173625E+02; coefficients[5] = 9.173625E+02;
     coefficients[6] = 9.173625E+02; coefficients[7] = 9.173625E+02; coefficients[8] = 9.173625E+02;
@@ -66,20 +61,17 @@ void init_coefficients() {
 
 
 
-/*
- * Name:         init_dsp8100_sensor
- * Purpose:      Allocates and initializes a DPS8100 barometric sensor with default values.
- * Arguments:    ptr - a pointer to a dsp8100_sensor pointer, used to return the allocated struct.
+/**
+ * @brief Allocates a DPS8100 sensor and sets its default values.
  *
- * Output:       Error message if unable to allocate memory for the struct.
- * Modifies:     Updates the default values of provided sensor.
- * Returns:      0 on success, -1 on failure.
- * Assumptions:  The provided ptr is a valid address of a pointer.
+ * All fields not given a default start at zero (calloc). Defaults: serial number "1234567", model "DPS8100",
+ * units hPa (code 4), direct mode (address 0), auto-send off, 9600 8N1.
  *
- * Bugs:         None known.
- * Notes:        Must be freed by the caller.
+ * @param[out] ptr Receives the allocated sensor. Must be freed by the caller.
+ * @return 0 on success, -1 if ptr is NULL or the memory could not be allocated.
  */
 int init_dsp8100_sensor(dsp8100_sensor **ptr) {
+    if (ptr == NULL) return -1;
     *ptr = calloc(1, sizeof(dsp8100_sensor)); // calloc, so every field not set below starts at zero.
     if (*ptr == NULL) {
         perror("Failed to allocate dsp8100_sensor");
@@ -117,18 +109,11 @@ int init_dsp8100_sensor(dsp8100_sensor **ptr) {
     return 0;
 }
 
-/*
- * Name:         get_pressure_units_text
- * Purpose:      gets matching text name of pressure units used.
- * Arguments:    ptr - a pointer to a dsp8100_sensor struct.
+/**
+ * @brief Returns the name of a pressure unit.
  *
- * Output:       None.
- * Modifies:     None.
- * Returns:      mbar, or the associated text value of the unit value provided.
- * Assumptions:
- *
- * Bugs:         None known.
- * Notes:
+ * @param[in] code Unit code 0-24.
+ * @return The unit name, or "mbar" if the code is out of range.
  */
 const char* get_pressure_units_text(uint8_t code) {
     static const char *units[] = {
@@ -142,41 +127,34 @@ const char* get_pressure_units_text(uint8_t code) {
     return "mbar";
 }
 
-/*
- * Name:         update_message
- * Purpose:      Updates the user message of the provided dsp8100_sensor, with msg.
- * Arguments:    None
+/**
+ * @brief Sets the sensor's user message.
  *
- * Output:       None.
- * Modifies:     None.
- * Returns:      1
- * Assumptions:  None.
+ * The message is truncated to 16 characters.
  *
- * Bugs:         None known.
- * Notes:        None.
+ * @param[in,out] ptr Pointer to the sensor pointer.
+ * @param[in]     msg The new message, NUL terminated.
+ * @return 1 on success, -1 if any argument is NULL.
+ * @note Not used by dsp8100.c yet, the M command is not implemented.
  */
 int update_message(dsp8100_sensor **ptr, char *msg) {
-    snprintf((*ptr)->user_message, 16, "%s", msg); // sets the user message to msg.
+    if (ptr == NULL || *ptr == NULL || msg == NULL) return -1;
+    snprintf((*ptr)->user_message, MAX_MSG_STR, "%s", msg); // sets the user message to msg.
 
     return 1;
 
 }
 
-/*
- * Name:         update_units
- * Purpose:      Updates the units varible of the provided dsp8100_sensor struct with the corresponding value from unit_id.
- * Arguments:    None
+/**
+ * @brief Sets the sensor's pressure unit.
  *
- * Output:       None.
- * Modifies:     The units value of the provided dsp8100_sensor.
- * Returns:      -1 on failure, 1 on success.
- * Assumptions:
- *
- * Bugs:         None known.
- * Notes:
+ * @param[in,out] ptr     Pointer to the sensor pointer.
+ * @param[in]     unit_id Unit code 0-24.
+ * @return 1 on success, -1 if unit_id is out of range.
+ * @note Not used by dsp8100.c, which sets the unit directly under its own lock.
  */
 int update_units(dsp8100_sensor **ptr, uint8_t unit_id) {
-    if (unit_id < 25) {
+    if (ptr != NULL && *ptr != NULL && unit_id < 25) {
         (*ptr)->pressure_units = unit_id; // sets default unit of measurement to unit ID.
         return 1;
     }
@@ -184,18 +162,15 @@ int update_units(dsp8100_sensor **ptr, uint8_t unit_id) {
 }
 
 
-/*
- * Name:         dsp8100_is_ready_to_send
- * Purpose:      checks if a sensor is within its window to send data.
- * Arguments:    s - pointer to the dsp8100_sensor to check.
+/**
+ * @brief Checks whether the auto-send interval has elapsed since the last transmission.
  *
- * Output:       None.
- * Modifies:     The units value of the provided dsp8100_sensor.
- * Returns:      true if sensor is in the window, false if not enough time has gone by.
- * Assumptions:
+ * Uses CLOCK_MONOTONIC, so system time changes (DST, NTP) have no effect.
  *
- * Bugs:         None known.
- * Notes:
+ * @param[in] s The sensor to check.
+ * @return true if auto-send is on and at least transmission_interval seconds have passed since last_send_time;
+ *         false otherwise, or if s is NULL.
+ * @note The caller must hold the lock that protects the sensor.
  */
 bool dsp8100_is_ready_to_send(dsp8100_sensor *s) {
     if (s == NULL || s->transmission_interval <= 0.0f) return false;
