@@ -1,14 +1,15 @@
 /**
- * @file     atmosvue30_utils.c
- * @author   Bruce Dearing
- * Date:     23/01/2026
- * Version:  1.0
- * Purpose:  Implementation of AtmosVUE 30 Aviation Weather System emulation utilities.
- *           Provides functions for sensor initialization, command parsing, message
- *           formatting, CRC calculation, and measurement simulation.
- * Mods:
+ * @file      atmosvue30_utils.c
+ * @author    Bruce Dearing
+ * @date      21/12/2026
+ * @version   1.1
+ * @brief     Implementation of AtmosVUE 30 Aviation Weather System emulation utilities.
  *
+ * Sensor initialisation, the name tables and the continuous-mode timing check.
  *
+ * @par Modification history
+ *           21/12/2026 - init_av30_sensor() zeroes the struct (malloc left factory_dw_emitter and
+ *                        factory_dw_detector uninitialised) and checks ptr for NULL, Doxygen comments.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,10 +22,10 @@
 #include "atmosvue30_utils.h"
 #include <math.h>
 
-#define MAX_TOKENS 32
-#define DT_STRING 7
+#define MAX_TOKENS 32 ///< Unused.
+#define DT_STRING 7   ///< Unused.
 
-// Message format names
+/// Message format names, indexed by MessageFormat.
 const char* message_format_names[15] = {
     "Basic", "Partial", "Full",
     "Basic SYNOP", "Partial SYNOP", "Full SYNOP",
@@ -33,7 +34,7 @@ const char* message_format_names[15] = {
     "Custom", "Vaisala FD12", "RVR Output"
 };
 
-// SYNOP code descriptions (subset)
+/// SYNOP code descriptions (subset), indexed by code.
 const char* synop_codes[90] = {
     [0] = "No significant weather",
     [4] = "Haze/smoke/dust (vis >= 1km)",
@@ -52,27 +53,25 @@ const char* synop_codes[90] = {
     [89] = "Hail"
 };
 
-// METAR codes
+/// METAR codes.
 const char* metar_codes[20] = {
     "NSW", "UP", "HZ", "BR", "FG", "DZ", "RA", "SN", "SG", "PL",
     "FZBR", "FZFG", "FZDZ", "FZRA", "-DZ", "+DZ", "-RA", "+RA", "-SN", "+SN"
 };
 
-/*
- * Name:         init_av30_sensor
- * Purpose:      Initializes an AtmosVue30 sensor.
- * Arguments:    ptr - a pointer to a av30_sensor struct.
+/**
+ * @brief Allocates an AtmosVUE 30 sensor and sets its defaults.
  *
- * Output:       Error message if unable to allocate memory for the struct.
- * Modifies:     Updates the default values of provided sensor.
- * Returns:      -1 on failure, 1 on success.
- * Assumptions:  None.
+ * Defaults: serial number "32000", sensor ID 0, polling mode, message format 14 (RVR output), 38400 baud,
+ * 1-minute averaging, 60 s continuous interval, CRC checking on. last_send_time is set to now, so a sensor
+ * switched to continuous mode waits one interval before its first scheduled send.
  *
- * Bugs:         None known.
- * Notes:
+ * @param[out] ptr Receives the allocated sensor. Must be freed by the caller.
+ * @return 0 on success, -1 if ptr is NULL or the memory could not be allocated.
  */
 int init_av30_sensor(av30_sensor **ptr) {
-    av30_sensor *sensor = (av30_sensor *)malloc(sizeof(av30_sensor));
+    if (ptr == NULL) return -1;
+    av30_sensor *sensor = (av30_sensor *)calloc(1, sizeof(av30_sensor)); // calloc, so fields not set below (i.e. factory_dw_emitter) start at zero.
     if (!sensor) return -1;
 
     strncpy(sensor->serial_number, "32000", MAX_SERIAL_STR - 1);
@@ -160,18 +159,15 @@ int init_av30_sensor(av30_sensor **ptr) {
     return 0;
 }
 
-/*
- * Name:         av30_is_ready_to_send
- * Purpose:      checks if a sensor is within its window to send data.
- * Arguments:    None
+/**
+ * @brief Checks whether the continuous interval has elapsed since the last transmission.
  *
- * Output:       None.
- * Modifies:     The units value of the provided bp_sensor.
- * Returns:      true if sensor is in the window, false if not enough time has gone by.
- * Assumptions:
+ * Uses CLOCK_MONOTONIC. The test is on whole elapsed seconds, so it can pass a fraction of a second early.
  *
- * Bugs:         None known.
- * Notes:
+ * @param[in] sensor The sensor to check.
+ * @return true if the sensor is in continuous mode and continuous_interval seconds have passed since
+ *         last_send_time; false otherwise, or if sensor is NULL.
+ * @note The caller must hold the lock that protects the sensor.
  */
 bool av30_is_ready_to_send(av30_sensor *sensor) {
     if (!sensor || sensor->mode != MODE_CONTINUOUS) return false;
