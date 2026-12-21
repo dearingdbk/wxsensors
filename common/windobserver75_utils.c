@@ -1,8 +1,13 @@
-/*
- * File:     WO75_utils.c
- * Author:   Bruce Dearing
- * Date:     16/01/2026
- * Purpose:  Implementation of wind observer 75 specific logic.
+/**
+ * @file      windobserver75_utils.c
+ * @author    Bruce Dearing
+ * @date      21/12/2026
+ * @version   1.1
+ * @brief     Implementation of Gill Wind Observer 75 specific logic.
+ *
+ * @par Modification history
+ *            21/12/2026 - init uses calloc and checks its argument, WO75_is_ready_to_send() includes the continuous
+ *                         averaged mode (M15), file name and comments corrected, Doxygen comments.
  */
 
 #include <stdio.h>
@@ -14,25 +19,19 @@
 #include "windobserver75_utils.h"
 
 
-/*
- * Name:         init_WO75_sensor
- * Purpose:      Allocates memory for a WO75 sensor structure and initializes
- * 				 all members (serial, baud, modules, etc.) to default factory values.
- * Arguments:    ptr - A pointer to a pointer of type WO75_sensor, used to
- * 				 return the address of the allocated memory.
+/**
+ * @brief Allocates a sensor and sets it to its default values.
  *
- * Output:       An allocated and populated WO75_sensor structure.
- * Modifies:     Allocates memory on the heap and updates the provided pointer.
- * Returns:      0 on success, -1 if memory allocation fails.
- * Assumptions:  The provided ptr is a valid address of a pointer.
+ * Defaults: address A, mode M2 (continuous ASCII polar), units M (metres per second) and 4 Hz output. The sensor clock
+ * starts at the current UTC time of day.
  *
- * Bugs:         None known.
- * Notes:        Uses CLOCK_MONOTONIC for thread timing and UTC (gmtime) for
- * 				 the initial date string.
- *				 Must be freed by the caller.
+ * @param[out] ptr Receives the new sensor. Must be freed by the caller.
+ * @retval 0  Success.
+ * @retval -1 ptr is NULL or the allocation failed.
  */
 int init_WO75_sensor(WO75_sensor **ptr) {
-    *ptr = malloc(sizeof(WO75_sensor));
+    if (ptr == NULL) return -1;
+    *ptr = calloc(1, sizeof(WO75_sensor));
     if (!*ptr) return -1;
     WO75_sensor *s = *ptr;
 	// Identity
@@ -52,22 +51,14 @@ int init_WO75_sensor(WO75_sensor **ptr) {
     return 0;
 }
 
-/*
- * Name:         WO75_is_ready_to_send
- * Purpose:      Determines if the required time interval has elapsed since the
- * 				 last data transmission based on the sensor's configuration.
- * Arguments:    sensor - Pointer to the skyvue8_sensor structure containing
- * 				 mode and timing data.
+/**
+ * @brief Tells whether the sensor is in a continuous mode, so the sender thread should send a message.
  *
- * Output:       None.
- * Modifies:     None.
- * Returns:      true if the sensor is in RUN mode and the interval has passed;
- * 				 false otherwise.
- * Assumptions:  sensor->last_send_time was initialized with CLOCK_MONOTONIC.
+ * This sensor works on sub-second timing, so the timing is done by the sender thread's wait and last_send_time is not
+ * checked here.
  *
- * Bugs:         None known.
- * Notes:        Uses CLOCK_MONOTONIC to ensure timing remains consistent even
- * 				 if the system real-time clock is adjusted.
+ * @param[in] sensor The sensor.
+ * @return true for the continuous modes M1, M2, M5 and M15, false for the polled modes or a NULL sensor.
  */
 bool WO75_is_ready_to_send(WO75_sensor *sensor) {
     if (!sensor) return false;
@@ -75,5 +66,6 @@ bool WO75_is_ready_to_send(WO75_sensor *sensor) {
     if (sensor->mode == SMODE_M1) return true;
     if (sensor->mode == SMODE_M2) return true;
     if (sensor->mode == SMODE_M5) return true;
+    if (sensor->mode == SMODE_M15) return true;
     return false;
 }
