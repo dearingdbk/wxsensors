@@ -1,8 +1,16 @@
-/*
- * File:     ptb330_utils.c
- * Author:   Bruce Dearing
- * Date:     16/01/2026
- * Purpose:  Implementation of PTB330-specific logic.
+/**
+ * @file      skyvue8_utils.c
+ * @author    Bruce Dearing
+ * @date      21/12/2026
+ * @version   1.1
+ * @brief     Implementation of the Campbell Scientific SkyVue8 helper functions.
+ *
+ * @par Modification history
+ *           21/12/2026 - init_skyvue8_sensor() zeroes the struct (malloc left product_name, batch_num,
+ *                        send_delay and smode uninitialised), uses gmtime_r(), checks ptr for NULL;
+ *                        skyvue8_is_ready_to_send() compares fractional seconds (whole second maths could
+ *                        report ready up to 1 s early) and is false when the interval is 0 (polled).
+ *                        Doxygen comments.
  */
 
 #include <stdio.h>
@@ -14,25 +22,18 @@
 #include "skyvue8_utils.h"
 
 
-/*
- * Name:         init_skyvue8_sensor
- * Purpose:      Allocates memory for a PTB330 sensor structure and initializes
- * 				 all members (serial, baud, modules, etc.) to default factory values.
- * Arguments:    ptr - A pointer to a pointer of type ptb330_sensor, used to
- * 				 return the address of the allocated memory.
+/**
+ * @brief Allocates a SkyVue8 sensor and sets its factory defaults.
  *
- * Output:       An allocated and populated ptb330_sensor structure.
- * Modifies:     Allocates memory on the heap and updates the provided pointer.
- * Returns:      0 on success, -1 if memory allocation fails.
- * Assumptions:  The provided ptr is a valid address of a pointer.
+ * Defaults: serial number "SN1000", software version "004", address '0', POLL mode, 115200 8N1, polled
+ * (measurement and message intervals 0). The date and time strings are set from the current UTC time.
  *
- * Bugs:         None known.
- * Notes:        Uses CLOCK_MONOTONIC for thread timing and UTC (gmtime) for
- * 				 the initial date string.
- *				 Must be freed by the caller.
+ * @param[out] ptr Receives the allocated sensor. Must be freed by the caller.
+ * @return 0 on success, -1 if ptr is NULL or the memory could not be allocated.
  */
 int init_skyvue8_sensor(skyvue8_sensor **ptr) {
-    *ptr = malloc(sizeof(skyvue8_sensor));
+    if (ptr == NULL) return -1;
+    *ptr = calloc(1, sizeof(skyvue8_sensor)); // calloc, so every field not set below starts at zero.
     if (!*ptr) return -1;
 
     skyvue8_sensor *s = *ptr;
@@ -53,36 +54,31 @@ int init_skyvue8_sensor(skyvue8_sensor **ptr) {
 	s->message_interval = 0; 		// 2-600, or 0 equals polled.
 	clock_gettime(CLOCK_MONOTONIC, &s->last_send_time);
 	time_t now = time(NULL);
-	strftime(s->date_string, sizeof(s->date_string), "%Y/%m/%d", gmtime(&now));
-	strftime(s->time_string, sizeof(s->time_string), "%H:%M:%S", gmtime(&now));
+	struct tm utc;
+	gmtime_r(&now, &utc);
+	strftime(s->date_string, sizeof(s->date_string), "%Y/%m/%d", &utc);
+	strftime(s->time_string, sizeof(s->time_string), "%H:%M:%S", &utc);
     return 0;
 }
 
-/*
- * Name:         skyvue8_is_ready_to_send
- * Purpose:      Determines if the required time interval has elapsed since the
- * 				 last data transmission based on the sensor's configuration.
- * Arguments:    sensor - Pointer to the skyvue8_sensor structure containing
- * 				 mode and timing data.
+/**
+ * @brief Checks whether the message interval has elapsed since the last transmission.
  *
- * Output:       None.
- * Modifies:     None.
- * Returns:      true if the sensor is in RUN mode and the interval has passed;
- * 				 false otherwise.
- * Assumptions:  sensor->last_send_time was initialized with CLOCK_MONOTONIC.
+ * Uses CLOCK_MONOTONIC, so system time changes have no effect.
  *
- * Bugs:         None known.
- * Notes:        Uses CLOCK_MONOTONIC to ensure timing remains consistent even
- * 				 if the system real-time clock is adjusted.
+ * @param[in] sensor The sensor to check.
+ * @return true if the sensor is in RUN mode, message_interval is not 0 and at least that many seconds have
+ *         passed since last_send_time; false otherwise, or if sensor is NULL.
+ * @note The caller must hold the lock that protects the sensor.
  */
 bool skyvue8_is_ready_to_send(skyvue8_sensor *sensor) {
-    if (!sensor || sensor->mode != SMODE_RUN) return false;
+    if (!sensor || sensor->mode != SMODE_RUN || sensor->message_interval == 0) return false;
 
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
 
-    long seconds = now.tv_sec - sensor->last_send_time.tv_sec;
-    if (seconds >= (long)sensor->message_interval) return true;
+    double elapsed = (double)(now.tv_sec - sensor->last_send_time.tv_sec) +
+                     (double)(now.tv_nsec - sensor->last_send_time.tv_nsec) / 1.0e9;
 
-    return false;
+    return (elapsed >= (double)sensor->message_interval);
 }
