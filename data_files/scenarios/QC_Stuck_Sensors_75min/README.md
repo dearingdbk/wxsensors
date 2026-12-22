@@ -1,0 +1,47 @@
+# QC_Stuck_Sensors_75min
+
+**Stuck-sensor QC for wind, temperature, humidity, pressure and visibility**
+
+75 minutes of almost constant values with only tiny noise.
+
+## Run time
+
+Run all sensor emulators together for **1:15 (75 min)**, started at the same moment. Every data file covers exactly this period and loops back to the first line at end of file.
+
+## What it tests
+
+- Wind change < +/-1 KT for over 1 h
+- Temperature change < 0.1 C for over 1 h
+- RH change < +/-1% for over 1 h (RH below 95%)
+- Pressure change < 0.1 hPa for over 1 h
+- Visibility extinction change < 1% for over 1 h with VIS <= 6 SM
+
+**Bench checklist reference:** QC: stuck sensor tests (wind, temp, humidity, pressure, visibility)
+
+## Data files (folder `data_files/`)
+
+| Sensor | File | Lines | Cadence |
+|---|---|---|---|
+| WindObserver 75 | `wind.txt` | 18000 | 4 Hz, one line per 0.25 s |
+| HC2A | `rh_temp.txt` | 450 | one line per 10 s |
+| PTB-330 (also point DSP8100 at this file) | `ptb330.txt` | 450 | one line per 10 s |
+| AtmosVUE 30 | `pres_weather.txt` | 300 | one line per 15 s |
+| SkyVUE 8 | `ceilometer.txt` | 150 | one line per 30 s |
+| TSS-928 | `tss928.txt` | 450 | one line per 10 s (polled every 60 s) |
+| 0872F1 ice | `ice.txt` | 75 | one row per minute |
+| CS700H rain | `rain.txt` | 75 | one line per 60 s block |
+
+All files are generated from one timeline, so wind, temperature, pressure, visibility, present weather, cloud, lightning and ice agree at every moment. The DSP8100 uses the PTB-330 file. No BTD-300 file is provided.
+
+## Timeline
+
+| Start | Length | Step | Expected AWOS behaviour |
+|---|---|---|---|
+| 0:00 | 75 min | Everything constant | Stuck flags expected from about minute 60 |
+
+## Notes
+
+- WindObserver status code is 60 (heater enabled and OK) on every line unless the timeline says otherwise (status 04 marks invalid samples).
+- AtmosVUE 30 SYNOP and METAR codes are my mapping (the manual tables were not available); edit the `pres_weather.txt` columns if your AWOS expects other codes.
+- Dew point is derived from T and RH with the Sonntag/Magnus formula (a=17.62, b=243.12 over water). If the AWOS uses a different formula, values on a rounding boundary can differ by one step.
+- Expected-behaviour text is taken from the bench checklist wording; check it against your configured AWOS rules.
