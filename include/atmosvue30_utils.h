@@ -35,8 +35,8 @@
 #define MAX_TEMP 70  ///< Highest temperature, degrees C.
 #define MIN_TEMP -40  ///< Lowest temperature, degrees C.
 #define MAX_HUMIDITY 100  ///< Highest relative humidity, percent.
-#define MAX_PRECIP_RATE 999.9  ///< Highest precipitation rate, mm/hr.
-#define MAX_PRECIP_ACCUM 999.9  ///< Highest precipitation accumulation, mm.
+#define MAX_PRECIP_RATE 999.99  ///< Highest precipitation rate, mm/hr.
+#define MAX_PRECIP_ACCUM 999.99  ///< Highest precipitation accumulation, mm.
 #define MAX_CONT_INTERVAL 36000  ///< Longest continuous interval, seconds.
 /** @brief Message format types */
 extern const char* message_format_names[15];
