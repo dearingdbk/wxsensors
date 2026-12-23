@@ -56,7 +56,7 @@ All files are generated from one timeline, so wind, temperature, pressure, visib
 ## Notes
 
 - WindObserver status code is 60 (heater enabled and OK) on every line unless the timeline says otherwise (status 04 marks invalid samples).
-- AtmosVUE 30 SYNOP and METAR codes are my mapping (the manual tables were not available); edit the `pres_weather.txt` columns if your AWOS expects other codes.
+- AtmosVUE 30 SYNOP and METAR codes follow the AtmosVUE 30 manual Tables C-1 and C-2.
 - Dew point is derived from T and RH with the Sonntag/Magnus formula (a=17.62, b=243.12 over water). If the AWOS uses a different formula, values on a rounding boundary can differ by one step.
 - Expected-behaviour text is taken from the bench checklist wording; check it against your configured AWOS rules.
 - Temperature, dew point and pressure carry a slow small drift (about +/-0.5 C, +/-0.35 hPa) so the stuck-sensor QC checks stay quiet.

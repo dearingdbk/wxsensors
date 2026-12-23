@@ -59,7 +59,7 @@ rain (cs700h)   data_files/rain.txt
 ## Assumptions to check
 
 1. **Gust case 12 KT / peak 20 KT.** The bench sheet marks it "nil gust", but the stated rule (peak > 15 KT and >= 5 KT above the 2-min mean) would give a gust (20 >= 17). The data follows the sheet recipe; confirm the intended result.
-2. **AtmosVUE 30 SYNOP/METAR codes** are mapped by me (NSW 0, HZ 4, BR 10, FG 30, DZ 50/51/53, RA 60/61/65, SN 70/71/75, SG 77, PL 79, FZDZ 56, FZRA 66, FZFG 48, UP 40). Send the manual table if these should change.
+2. **AtmosVUE 30 SYNOP/METAR codes** follow manual Tables C-1 and C-2: RA 61/62/63, DZ 51/52/53, SN 71/72/73, PL 75, SG 77, HZ 4 (5 below 1 km), BR 10, FG and FZFG 30 (35 for the rime case), UP 41, NSW 0. Intensity (slight/moderate/heavy) in the SYNOP code follows the METAR qualifier. PL has no light qualifier in the METAR list, so it uses 75. The sensor cannot output FZRA/FZDZ itself in these files, the AWOS adds the FZ descriptor.
 3. **Dew point formula** is Sonntag/Magnus over water; the AWOS formula is not known to me.
 4. **RVR** uses visibility = RVR in feet x 0.3048 (the AWOS luminance/RVR transform is not known).
 5. **TSS-928 ring boundaries** follow the program header: OVHD 0-5 NM, NEAR 5-15 NM, DIST 15-30 NM. The AWOS 6 mi (TS) and 10 mi (VCTS) limits do not line up exactly with these rings. The CLOUD column is 0 throughout.
