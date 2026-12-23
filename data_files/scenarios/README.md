@@ -19,13 +19,14 @@ Each folder is one weather event: `README.md` (what it tests, run time, timeline
 | `RVR_Dense_Fog_Day_Ladder_Tendency` | RVR ladder, tendency and variability (day) | 138 min |
 | `RVR_Dense_Fog_Night_Ladder` | RVR ladder (night, low background luminance) | 66 min |
 | `RAIN_Intensity_Ladder` | Rain intensity classes from the tipping bucket, with cross-checks | 103 min |
+| `RAIN_Accumulation_Rollover_999_99` | AtmosVUE accumulation rolling over from 999.99 mm to zero | 45 min |
 | `DRIZZLE_Intensity_Visibility` | Drizzle intensity vs visibility rules | 46 min |
-| `SNOW_PelletsGrains_Intensity` | Snow, snow grains and ice pellets vs visibility | 63 min |
-| `PWX_Obstruction_Consistency_HZ_BR_FG_FZFG` | HZ / BR / FG / FZFG cross-reference rules | 127 min |
+| `SNOW_PelletsGrains_Intensity` | Snow, snow grains and ice pellets vs visibility | 79 min |
+| `PWX_Obstruction_Consistency_HZ_BR_FG_FZFG` | HZ / BR / FG / FZFG cross-reference rules | 147 min |
 | `FOG_Radiation_Fog_Formation_Clearing` | Radiation fog from clear night to morning clearing | 254 min |
 | `TSRA_Heavy_Thunderstorm_Passage` | Heavy thunderstorm with rain, gusts and outflow (+TSRA) | 133 min |
 | `LIGHTNING_Range_Ring_Cases` | Lightning range rings and direction (dry thunderstorm) | 152 min |
-| `FREEZING_Precip_Matrix_T_le_0C` | Freezing-precipitation matrix at T = -3 C | 89 min |
+| `FREEZING_Precip_Matrix_T_le_0C` | Freezing-precipitation matrix at T = -3 C | 113 min |
 | `FREEZING_Precip_Matrix_T_gt_0C` | Freezing-precipitation matrix at T = +0.4 C (wet-bulb below 0) | 89 min |
 | `SKY_Cloud_Height_Increments` | Cloud base height reporting increments | 175 min |
 | `SKY_Coverage_Summation_FEW_to_OVC` | Sky cover from cloud-hit fraction, single and multiple layers | 210 min |
@@ -59,7 +60,7 @@ rain (cs700h)   data_files/rain.txt
 ## Assumptions to check
 
 1. **Gust case 12 KT / peak 20 KT.** The bench sheet marks it "nil gust", but the stated rule (peak > 15 KT and >= 5 KT above the 2-min mean) would give a gust (20 >= 17). The data follows the sheet recipe; confirm the intended result.
-2. **AtmosVUE 30 SYNOP/METAR codes** follow manual Tables C-1 and C-2: RA 61/62/63, DZ 51/52/53, SN 71/72/73, PL 75, SG 77, HZ 4 (5 below 1 km), BR 10, FG and FZFG 30 (35 for the rime case), UP 41, NSW 0. Intensity (slight/moderate/heavy) in the SYNOP code follows the METAR qualifier. PL has no light qualifier in the METAR list, so it uses 75. The sensor cannot output FZRA/FZDZ itself in these files, the AWOS adds the FZ descriptor.
+2. **AtmosVUE 30 SYNOP/METAR codes** follow manual Tables C-1 and C-2: RA 61/62/63, DZ 51/52/53, SN 71/72/73, PL 74/75/76 (-PL/PL/+PL), HZ 4 (5 below 1 km), BR 10, FG and FZFG 30 (35 for the rime case), UP 41, NSW 0. Intensity (slight/moderate/heavy) in the SYNOP code follows the METAR qualifier (Table C-2 note 4 allows - and + on DZ, RA, SN and PL). SG has no qualifier. Light freezing cases use -FZDZ 54 and -FZRA 64 (the FZ descriptor with an intensity qualifier is my reading of notes 3 and 4). The sensor can also output FZBR, FZFG, FZDZ and FZRA itself (Table C-2 note 3), so the freezing codes -FZDZ 54, -FZRA 64, FZBR 10 and FZFG 30 are used where a scenario has the sensor report them.
 3. **Dew point formula** is Sonntag/Magnus over water; the AWOS formula is not known to me.
 4. **RVR** uses visibility = RVR in feet x 0.3048 (the AWOS luminance/RVR transform is not known).
 5. **TSS-928 ring boundaries** follow the program header: OVHD 0-5 NM, NEAR 5-15 NM, DIST 15-30 NM. The AWOS 6 mi (TS) and 10 mi (VCTS) limits do not line up exactly with these rings. The CLOUD column is 0 throughout.
