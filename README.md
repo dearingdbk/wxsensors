@@ -499,7 +499,7 @@ wxsensors/
 │   ├── README.txt
 │   ├── socat-pty.service
 │   └── socat-tcp.service
-├── data_files/           # Sample sensor data files, one folder per sensor type
+├── data_files/           # Sample sensor data files, one folder per sensor type, and a scenarios/ folder with ~36 bench test weather events.
 ├── bin/                  # Compiled executables (generated)
 ├── obj/                  # Object files (generated)
 ├── images/               # Related images of analog connections and Raspberry Pi pinout.
