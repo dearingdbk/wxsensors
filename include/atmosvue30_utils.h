@@ -167,12 +167,12 @@ typedef struct {
 
 /** @brief Present weather data */
 typedef struct {
-    uint8_t synop_code;  ///< 0-89 (see Table C-1 in manual)
-    char metar_code[8];  ///< e.g., "HZ", "BR", "FG", "RA", "-SN", "+RA"
-    char nws_code[8];  ///< e.g., "L", "R", "S", "-R", "+S"
-    float particle_count;  ///< Particles per minute, or -99 if error
-    float intensity;  ///< mm/hr, or -99 if error
-    float accumulation;  ///< mm (0-999.9)
+    uint8_t synop_code;     ///< 0-89 (see Table C-1 in manual)
+    char metar_code[8];     ///< e.g., "HZ", "BR", "FG", "RA", "-SN", "+RA"
+    char nws_code[8];       ///< e.g., "L", "R", "S", "-R", "+S"
+    uint16_t particle_count;///< Particles per minute, or -99 if error 0-7200
+    float intensity;        ///< mm/hr, or -99 if error
+    float accumulation;     ///< mm (0-999.9)
 } PresentWeather;
 
 /** @brief Calibration data */

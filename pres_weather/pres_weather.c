@@ -367,8 +367,9 @@ void parse_message(char *msg, ParsedMessage *p_message) {
    	if ((token = NEXT_T)) p_message->sys_alarms.flash_read_error = atoi(token);
    	if ((token = NEXT_T)) p_message->sys_alarms.flash_write_error = atoi(token);
    	if ((token = NEXT_T)) p_message->sys_alarms.particle_limit = atoi(token);
-   	if ((token = NEXT_T)) p_message->pres_wx.particle_count = atof(token);
+   	if ((token = NEXT_T)) p_message->pres_wx.particle_count = atoi(token);
    	if ((token = NEXT_T)) p_message->pres_wx.intensity = atof(token); // atof for float.
+    if ((token = NEXT_T)) p_message->pres_wx.accumulation = atof(token); // atof for float. 
    	if ((token = NEXT_T)) p_message->pres_wx.synop_code = atoi(token);
    	if ((token = NEXT_T)) {
 		strncpy(p_message->pres_wx.metar_code, token, sizeof(p_message->pres_wx.metar_code) - 1);
@@ -427,18 +428,18 @@ void process_and_send(ParsedMessage *msg) {
     		msg->sys_alarms.flash_read_error,				// 19. uint8_t - Flash Read Error
     		msg->sys_alarms.flash_write_error,				// 20. uint8_t - Flash Write Error
     		msg->sys_alarms.particle_limit,					// 21. uint8_t - Particle Limit
-            (uint8_t)128,                                   // 22. uint8_t - Unknown field
-    		msg->pres_wx.particle_count,   					// 22. float - Particle Count
-    		msg->pres_wx.intensity,         				// 23. float - Intensity
-    		msg->pres_wx.synop_code,        				// 24. uint8_t - SYNOP Code
-    		msg->pres_wx.metar_code,          				// 25. char[10] - METAR Code
-    		msg->temperature,          						// 26. float - Temperature
-    		msg->relative_humidity,    						// 27. int8_t - Relative Humidity
-    		"BLM",                 		 					// 28. char[10] - BLM
-    		msg->blm_data.luminance,   						// 29. float - BLM Luminosity
-    		(int)msg->blm_data.status, 						// 30. enum/SystemStatus - BLM Status
-    		(int)msg->blm_data.is_night,   					// 31. bool - BLM Is Day or Night
-    		msg->blm_data.units            					// 32. uint8_t - BLM Units
+            msg->pres_wx.particle_count,                    // 22. uint16_t - Particle Count
+    		msg->pres_wx.intensity,         				// 23. float - Intensity (mm/hr)
+            msg->pres_wx.accumulation,                      // 24. float - Accumulation (mm) 
+    		msg->pres_wx.synop_code,        				// 25. uint8_t - SYNOP Code
+    		msg->pres_wx.metar_code,          				// 26. char[10] - METAR Code
+    		msg->temperature,          						// 27. float - Temperature
+    		msg->relative_humidity,    						// 28. int8_t - Relative Humidity
+    		"BLM",                 		 					// 29. char[10] - BLM
+    		msg->blm_data.luminance,   						// 30. float - BLM Luminosity
+    		(int)msg->blm_data.status, 						// 31. enum/SystemStatus - BLM Status
+    		(int)msg->blm_data.is_night,   					// 32. bool - BLM Is Day or Night
+    		msg->blm_data.units            					// 33. uint8_t - BLM Units
 			);
 
 	if (length > 0 && length < (int)sizeof(msg_buffer)) {
